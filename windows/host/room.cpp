@@ -175,7 +175,7 @@ void Room::signal(MiniRtcSignalStatus status) {
     case MiniRtcSignalFailed:
         finish(L"服务器登录失败，请检查网络和服务器设置。", true);
         break;
-    default: finish(L"与服务器的连接已中断，请重新开启。", true);
+    default: finish(L"与服务器的连接已中断。", true);
     }
 }
 

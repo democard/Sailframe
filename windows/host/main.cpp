@@ -1,4 +1,5 @@
 #include "identity.h"
+#include "reconnect.h"
 #include "server.h"
 #include "session.h"
 #include "server_selection.h"
@@ -73,12 +74,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     idle.server = display_server(selected());
     idle.server_id = wide(selected().id);
     std::unique_ptr<Session> session;
+    ReconnectPolicy reconnect;
+    bool fatal_config_error = false;
     auto start_session = [&] {
         session.reset();
+        fatal_config_error = false;
         idle = View{};
         idle.server = display_server(selected());
         idle.server_id = wide(selected().id);
         if (!configure_trust(selected())) {
+            fatal_config_error = true;
             idle.phase = Phase::error;
             idle.message = L"服务器 CA 指纹配置无效，已拒绝连接。";
             return;
@@ -91,15 +96,36 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
     };
     start_session();
+    auto handle_error = [&](View current) -> View {
+        if (fatal_config_error || !reconnect.enabled()) return current;
+        const auto now = ReconnectPolicy::Clock::now();
+        if (reconnect.poll_retry(now)) {
+            start_session();
+            return session ? session->snapshot() : idle;
+        }
+        current.phase = Phase::starting;
+        current.message = format_retry_message(
+            current.message, reconnect.seconds_remaining(now), reconnect.attempts());
+        return current;
+    };
     auto poll = [&] {
         if (session) {
             auto current = session->snapshot();
+            if (current.phase == Phase::waiting || current.phase == Phase::active) {
+                reconnect.on_online();
+                return current;
+            }
             if (current.phase == Phase::idle && session->remote_ended()) {
+                reconnect.reset_backoff();
                 start_session();
                 return session ? session->snapshot() : idle;
             }
+            if (current.phase == Phase::error) {
+                return handle_error(std::move(current));
+            }
             return current;
         }
+        if (idle.phase == Phase::error) return handle_error(idle);
         return idle;
     };
     auto choose_server = [&](const ServerProfile& next) -> bool {
@@ -113,7 +139,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 return false;
             });
         if (result == ServerSelectionResult::rejected) return false;
-        if (result == ServerSelectionResult::changed) start_session();
+        if (result == ServerSelectionResult::changed) {
+            reconnect.arm();
+            start_session();
+        }
         return true;
     };
     auto act = [&](Action action) -> bool {
@@ -126,7 +155,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (action == Action::start) {
             auto phase = poll().phase;
             if (phase != Phase::idle && phase != Phase::error) return false;
+            reconnect.arm();
             start_session();
+        } else if (action == Action::stop) {
+            reconnect.cancel();
+            if (session) {
+                if (session->snapshot().phase == Phase::error) {
+                    session.reset();
+                    idle = View{};
+                    idle.server = display_server(selected());
+                    idle.server_id = wide(selected().id);
+                    idle.phase = Phase::idle;
+                    return true;
+                }
+                session->act(action);
+            } else if (idle.phase == Phase::error && !fatal_config_error) {
+                idle.message.clear();
+                idle.phase = Phase::idle;
+            }
         } else if (session) {
             session->act(action);
         }

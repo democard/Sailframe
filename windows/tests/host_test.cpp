@@ -1,5 +1,6 @@
 #include "host/identity.h"
 #include "host/protocol.h"
+#include "host/reconnect.h"
 #include "host/room.h"
 #include "host/trust.h"
 #include <bcrypt.h>
@@ -277,6 +278,46 @@ void consent() {
     p.on_net_status_report(nullptr, 0, MiniRtcTraversalP2P, &stats, guest, 11, p.user_data);
     check(room.stopped() && !take(), "encryption lost");
 }
+
+void reconnect_policy() {
+    using namespace std::chrono_literals;
+    ReconnectPolicy policy;
+    check(policy.enabled() && policy.attempts() == 0 && !policy.waiting(), "initial armed state");
+
+    auto now = Clock::time_point{};
+    constexpr std::array<int, 6> expected_delays{2, 4, 8, 15, 30, 30};
+    for (size_t i = 0; i < expected_delays.size(); ++i) {
+        const int attempt = static_cast<int>(i + 1);
+        const int delay = expected_delays[i];
+        check(!policy.poll_retry(now), "first error schedules backoff instead of immediate retry");
+        check(policy.waiting() && policy.attempts() == attempt, "scheduled attempt count");
+        check(policy.seconds_remaining(now) == delay, "full backoff delay initially");
+        check(policy.seconds_remaining(now + 1ms) == delay, "ceil seconds remaining");
+        check(!policy.poll_retry(now + std::chrono::seconds(delay) - 1ms), "not due before deadline");
+        now += std::chrono::seconds(delay);
+        check(policy.poll_retry(now), "fires at exact deadline");
+        check(!policy.waiting() && policy.seconds_remaining(now) == 0, "clears waiting after firing");
+    }
+
+    policy.on_online();
+    check(policy.enabled() && policy.attempts() == 0 && !policy.waiting(), "online resets backoff");
+    check(!policy.poll_retry(now), "post-online error starts from attempt 1");
+    check(policy.attempts() == 1 && policy.seconds_remaining(now) == 2, "post-online backoff resets to 2s");
+
+    policy.cancel();
+    check(!policy.enabled() && !policy.waiting() && policy.attempts() == 0, "cancel disarms immediately");
+    check(!policy.poll_retry(now + 1000s), "cancelled policy never retries");
+
+    policy.arm();
+    check(policy.enabled() && policy.attempts() == 0, "arm re-enables policy");
+    check(!policy.poll_retry(now), "re-armed error schedules attempt 1");
+    check(policy.attempts() == 1 && policy.seconds_remaining(now) == 2, "re-armed backoff starts at 2s");
+
+    check(format_retry_message(L"服务器登录失败。", 3, 2) == L"服务器登录失败。\n3 秒后自动重连（第 2 次）",
+          "format retry message with reason");
+    check(format_retry_message(L"", 0, 0) == L"1 秒后自动重连（第 1 次）",
+          "format retry message clamps bounds");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -290,6 +331,7 @@ int main(int argc, char** argv) {
         rates();
         identity();
         consent();
+        reconnect_policy();
         for (const auto& profile : server_profiles)
             check(configure_trust(profile), "invalid server CA policy");
         ServerProfile empty_pin = server_profiles[0];
