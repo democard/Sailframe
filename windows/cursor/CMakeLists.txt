@@ -1,0 +1,10 @@
+add_library(sailframe_cursor STATIC pointer.cpp image.cpp)
+target_compile_features(sailframe_cursor PUBLIC cxx_std_17)
+target_include_directories(sailframe_cursor PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(sailframe_cursor PRIVATE sailframe_json windowscodecs crypt32 ole32 user32 gdi32)
+
+if(BUILD_TESTING)
+  add_executable(cursor_test pointer_test.cpp)
+  target_link_libraries(cursor_test PRIVATE sailframe_cursor sailframe_json)
+  add_test(NAME cursor_protocol COMMAND cursor_test)
+endif()

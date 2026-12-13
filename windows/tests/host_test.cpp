@@ -1,0 +1,315 @@
+#include "host/identity.h"
+#include "host/protocol.h"
+#include "host/room.h"
+#include "host/trust.h"
+#include <bcrypt.h>
+#include <wincrypt.h>
+#include <array>
+#include <fstream>
+#include <iterator>
+#include <iostream>
+#include <vector>
+
+using namespace sailframe;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+void check(bool success, const char* reason) {
+    if (!success) throw std::runtime_error(reason);
+}
+
+void identity() {
+    auto folder = std::filesystem::temp_directory_path() /
+                  ("SailframeTest-" + std::to_string(GetCurrentProcessId()));
+    check(std::filesystem::create_directory(folder), "test directory");
+    IdentityStore one(folder, "one.test:1"), two(folder, "two.test:2");
+    check(one.load().empty(), "unexpected registration");
+    std::string sample = "000000001@" + std::to_string(GetTickCount64());
+    one.save(sample);
+    check(one.load() == sample && two.load().empty(), "identity scope");
+    one.save(sample + "x");
+    check(one.load() == sample + "x", "identity rotation");
+    std::filesystem::remove(folder / "pc-one.test_1.bin");
+    std::filesystem::remove(folder);
+}
+
+std::string encode_base64(const BYTE* bytes, DWORD length) {
+    DWORD count = 0;
+    check(CryptBinaryToStringA(bytes, length, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF,
+                               nullptr, &count), "base64 size");
+    std::string result(count, '\0');
+    check(CryptBinaryToStringA(bytes, length, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF,
+                               result.data(), &count), "base64 encode");
+    if (count && result[count - 1] == '\0') --count;
+    result.resize(count);
+    return result;
+}
+
+std::vector<BYTE> der_signature(const BYTE* raw) {
+    std::vector<BYTE> content;
+    for (size_t offset : {size_t{0}, size_t{32}}) {
+        size_t start = offset;
+        while (start < offset + 31 && raw[start] == 0) ++start;
+        size_t length = offset + 32 - start;
+        content.push_back(0x02);
+        content.push_back(static_cast<BYTE>(length + ((raw[start] & 0x80) ? 1 : 0)));
+        if (raw[start] & 0x80) content.push_back(0);
+        content.insert(content.end(), raw + start, raw + offset + 32);
+    }
+    std::vector<BYTE> der{0x30, static_cast<BYTE>(content.size())};
+    der.insert(der.end(), content.begin(), content.end());
+    return der;
+}
+
+void device_trust() {
+    BCRYPT_ALG_HANDLE ec = nullptr, sha = nullptr;
+    BCRYPT_KEY_HANDLE key = nullptr;
+    check(BCryptOpenAlgorithmProvider(&ec, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) >= 0,
+          "open P-256");
+    check(BCryptGenerateKeyPair(ec, &key, 256, 0) >= 0 && BCryptFinalizeKeyPair(key, 0) >= 0,
+          "generate P-256");
+    DWORD public_size = 0;
+    check(BCryptExportKey(key, nullptr, BCRYPT_ECCPUBLIC_BLOB, nullptr, 0, &public_size, 0) >= 0,
+          "public key size");
+    std::vector<BYTE> public_blob(public_size);
+    check(BCryptExportKey(key, nullptr, BCRYPT_ECCPUBLIC_BLOB, public_blob.data(), public_size,
+                          &public_size, 0) >= 0, "public key export");
+    const auto* coordinates = reinterpret_cast<const BCRYPT_ECCKEY_BLOB*>(public_blob.data()) + 1;
+    const auto point = reinterpret_cast<const BYTE*>(coordinates);
+    const auto public_key = encode_base64(point, 64);
+    check(valid_device_key(public_key), "import Android-format public key");
+
+    DeviceChallenge challenge("123456789", "C-987654321", public_key);
+    const auto transcript = device_trust_message("123456789", "C-987654321",
+                                                  challenge.nonce(), public_key);
+    check(BCryptOpenAlgorithmProvider(&sha, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0,
+          "open SHA-256");
+    DWORD object_size = 0, actual = 0;
+    check(BCryptGetProperty(sha, BCRYPT_OBJECT_LENGTH, reinterpret_cast<BYTE*>(&object_size),
+                            sizeof(object_size), &actual, 0) >= 0, "hash object size");
+    std::vector<BYTE> object(object_size);
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    check(BCryptCreateHash(sha, &hash, object.data(), object_size, nullptr, 0, 0) >= 0,
+          "create SHA-256");
+    std::array<BYTE, 32> digest{};
+    check(BCryptHashData(hash, reinterpret_cast<BYTE*>(const_cast<char*>(transcript.data())),
+                         static_cast<ULONG>(transcript.size()), 0) >= 0 &&
+          BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0,
+          "hash challenge");
+    BCryptDestroyHash(hash);
+    std::array<BYTE, 64> raw{};
+    DWORD signature_size = 0;
+    check(BCryptSignHash(key, nullptr, digest.data(), static_cast<ULONG>(digest.size()),
+                         raw.data(), static_cast<ULONG>(raw.size()), &signature_size, 0) >= 0 &&
+          signature_size == raw.size(), "sign challenge");
+    auto der = der_signature(raw.data());
+    auto proof = encode_base64(der.data(), static_cast<DWORD>(der.size()));
+    check(challenge.verify(challenge.nonce(), public_key, proof), "verify Android DER signature");
+    check(!challenge.verify(challenge.nonce(), public_key, proof), "one-use challenge");
+
+    DeviceChallenge wrong("123456789", "C-987654321", public_key);
+    check(!wrong.verify(wrong.nonce(), public_key, "AA=="), "reject malformed proof");
+    DeviceChallenge wrong_nonce("123456789", "C-987654321", public_key);
+    check(!wrong_nonce.verify(challenge.nonce(), public_key, proof), "reject replayed nonce");
+    DeviceChallenge tampered("123456789", "C-987654321", public_key);
+    auto tampered_message = device_trust_message("123456789", "C-987654321",
+                                                   tampered.nonce(), public_key);
+    BCRYPT_HASH_HANDLE tampered_hash = nullptr;
+    check(BCryptCreateHash(sha, &tampered_hash, object.data(), object_size, nullptr, 0, 0) >= 0,
+          "create tampered challenge hash");
+    check(BCryptHashData(tampered_hash, reinterpret_cast<BYTE*>(tampered_message.data()),
+            static_cast<ULONG>(tampered_message.size()), 0) >= 0 &&
+          BCryptFinishHash(tampered_hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0,
+          "hash tampered challenge");
+    BCryptDestroyHash(tampered_hash);
+    DWORD altered_size = 0;
+    check(BCryptSignHash(key, nullptr, digest.data(), static_cast<ULONG>(digest.size()),
+            raw.data(), static_cast<ULONG>(raw.size()), &altered_size, 0) >= 0 &&
+            altered_size == raw.size(), "sign fresh challenge");
+    auto valid_fresh_der = der_signature(raw.data());
+    valid_fresh_der.back() ^= 1;
+    check(!tampered.verify(tampered.nonce(), public_key,
+            encode_base64(valid_fresh_der.data(), static_cast<DWORD>(valid_fresh_der.size()))),
+          "reject tampered proof signature");
+
+    auto folder = std::filesystem::temp_directory_path() /
+                  ("SailframeTrustTest-" + std::to_string(GetCurrentProcessId()) + "-" +
+                   std::to_string(GetTickCount64()));
+    std::filesystem::create_directory(folder);
+    DeviceTrustStore store(folder, "server.test:9000");
+    check(!store.contains("123456789", public_key), "initially untrusted");
+    store.remember("123456789", public_key);
+    check(store.contains("123456789", public_key), "trusted after explicit remember");
+    check(!store.contains("123456788", public_key), "trust bound to host identity");
+    check(!DeviceTrustStore(folder, "other.test:9000").contains("123456789", public_key),
+          "trust scoped to endpoint");
+    DeviceTrustStore reopened(folder, "server.test:9000");
+    check(reopened.contains("123456789", public_key), "DPAPI trust persistence");
+    {
+        auto file = folder / "trusted-devices-server.test_9000.bin";
+        std::ifstream input(file, std::ios::binary);
+        std::string sealed((std::istreambuf_iterator<char>(input)), {});
+        input.close();
+        check(!sealed.empty(), "read sealed trust envelope");
+        sealed.back() ^= 1;
+        std::ofstream output(file, std::ios::binary | std::ios::trunc);
+        output.write(sealed.data(), static_cast<std::streamsize>(sealed.size()));
+        output.close();
+        bool rejected = false;
+        try { (void)reopened.contains("123456789", public_key); }
+        catch (...) { rejected = true; }
+        check(rejected, "tampered trust envelope fails closed");
+        // Restore only this synthetic test record so clear can verify revocation.
+        store.clear();
+        store.remember("123456789", public_key);
+    }
+    reopened.clear();
+    check(!store.contains("123456789", public_key), "clear revokes trust");
+
+    // Verify per-device listing and selective removal.
+    BCRYPT_KEY_HANDLE key2 = nullptr;
+    check(BCryptGenerateKeyPair(ec, &key2, 256, 0) >= 0 && BCryptFinalizeKeyPair(key2, 0) >= 0,
+          "generate second P-256");
+    DWORD pub2_size = 0;
+    check(BCryptExportKey(key2, nullptr, BCRYPT_ECCPUBLIC_BLOB, nullptr, 0, &pub2_size, 0) >= 0,
+          "second public key size");
+    std::vector<BYTE> pub2_blob(pub2_size);
+    check(BCryptExportKey(key2, nullptr, BCRYPT_ECCPUBLIC_BLOB, pub2_blob.data(), pub2_size,
+                          &pub2_size, 0) >= 0, "second public key export");
+    const auto* pub2_pt = reinterpret_cast<const BYTE*>(
+        reinterpret_cast<const BCRYPT_ECCKEY_BLOB*>(pub2_blob.data()) + 1);
+    const auto second_key = encode_base64(pub2_pt, 64);
+    BCryptDestroyKey(key2);
+
+    store.remember("123456789", public_key, "C-987654321");
+    store.remember("123456789", second_key, "C-111222333");
+    auto listed = store.list();
+    check(listed.size() == 2 && listed[0].controller == "C-987654321" &&
+          !listed[0].added.empty() && device_key_fingerprint(public_key).size() == 14,
+          "trust list and metadata");
+    check(store.remove({{"123456789", second_key}}) == 1, "selective single removal");
+    check(store.contains("123456789", public_key) && !store.contains("123456789", second_key),
+          "remaining device stayed trusted after selective remove");
+    check(store.remove({{"123456789", public_key}}) == 1 && store.list().empty(),
+          "removing last device clears store");
+
+    std::filesystem::remove(folder);
+
+    BCryptDestroyKey(key);
+    BCryptCloseAlgorithmProvider(ec, 0);
+    BCryptCloseAlgorithmProvider(sha, 0);
+}
+
+void rates() {
+    auto info = host_info({0, 0, 2560, 1600}, true).at("host_info");
+    check(info.at("supports_capture_fps") && info.at("displays").at(0).at("right") == 2560,
+          "display capabilities");
+    for (int cap = 1; cap <= 144; ++cap) {
+        int rate = cap <= 30 ? 30 : cap <= 60 ? 60 : cap <= 120 ? 120 : 144;
+        Packet request{{"type", 11}, {"video_settings", {{"quality", 2}, {"frame_rate", rate},
+                        {"capture_fps", cap}, {"preference", 0}, {"request_id", UINT32_MAX}}}};
+        auto settings = read_settings(request);
+        check(settings && settings->capture_fps == cap && settings->encoder_fps == rate &&
+              settings->preference == 0 &&
+              settings->reply(true).at("video_settings").at("request_id") == UINT32_MAX,
+              "rate negotiation");
+        request.at("video_settings").erase("capture_fps");
+        request.at("video_settings").erase("preference");
+        check(read_settings(request)->capture_fps == rate &&
+              read_settings(request)->preference == 1, "legacy client keeps detail preference");
+        request["video_settings"]["capture_fps"] = rate + 1;
+        check(!read_settings(request), "over-rate");
+        request["video_settings"]["capture_fps"] = cap;
+        request["video_settings"]["preference"] = 3;
+        check(!read_settings(request), "invalid frame preference");
+    }
+}
+
+void device_protocol() {
+    Packet legacy{{"type", 3}, {"host_info", {{"platform", "android"}}}};
+    check(tablet_hello(legacy) && !tablet_device_key(legacy), "legacy Android hello remains manual-approval path");
+    Packet malformed{{"type", 3}, {"host_info", {{"platform", "android"},
+            {"device_trust", {{"version", 1}, {"public_key", "bad"}}}}}};
+    check(tablet_hello(malformed) && tablet_device_key(malformed) &&
+          tablet_device_key(malformed)->empty(), "malformed advertised key fails closed");
+    Packet challenge = device_challenge("123456789", "C-987654321", "nonce", "key");
+    check(challenge.at("type") == "device_trust_challenge" && challenge.at("version") == 1 &&
+          challenge.at("controller_id") == "C-987654321", "challenge wire contract");
+    Packet proof{{"type", "device_trust_proof"}, {"version", 1}, {"nonce", std::string(44, 'A')},
+                 {"public_key", std::string(88, 'A')}, {"signature", std::string(96, 'A')}};
+    check(read_device_proof(proof).has_value(), "proof parsed");
+    proof["version"] = 2;
+    check(!read_device_proof(proof), "reject unsupported proof version");
+}
+
+void consent() {
+    Room room(L"test");
+    MiniRtcParams p{};
+    room.bind(p);
+    Event e{};
+    auto take = [&] { return room.next(e, Clock::now()); };
+    auto press = [&](const char* id) {
+        p.on_receive_data_buffer("{}", 2, id, 11, "keyboard", 8, p.user_data);
+    };
+    constexpr char guest[] = "C-000000001";
+    p.on_connection_status(MiniRtcConnectionConnected, guest, 11, p.user_data);
+    check(take() && e.kind == Event::link, "link");
+    View state;
+    state.phase = Phase::request;
+    room.publish(state);
+    room.accept();
+    check(!take(), "plaintext acceptance");
+    MiniRtcNetTrafficStats stats{};
+    stats.srtp_active = true;
+    p.on_net_status_report(nullptr, 0, MiniRtcTraversalP2P, &stats, guest, 11, p.user_data);
+    check(take() && e.kind == Event::path, "secure transport");
+    press(guest);
+    room.accept();
+    check(take() && e.kind == Event::allow && !take(), "pre-consent input replay");
+    state.phase = Phase::active;
+    room.publish(state);
+    press("C-000000002");
+    check(!take(), "wrong controller");
+    press(guest);
+    check(take() && e.kind == Event::packet, "active input");
+    press(guest);
+    stats.srtp_active = false;
+    p.on_net_status_report(nullptr, 0, MiniRtcTraversalP2P, &stats, guest, 11, p.user_data);
+    check(room.stopped() && !take(), "encryption lost");
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        if (argc == 2 && std::string_view(argv[1]) == "device_trust") {
+            device_protocol();
+            device_trust();
+            std::cout << "PASS: device trust protocol, proof, replay, DPAPI persistence and revoke.\n";
+            return 0;
+        }
+        rates();
+        identity();
+        consent();
+        for (const auto& profile : server_profiles)
+            check(configure_trust(profile), "invalid server CA policy");
+        ServerProfile empty_pin = server_profiles[0];
+        empty_pin.root_pin = "";
+        check(!configure_trust(empty_pin) && !has_trusted_root(empty_pin),
+              "empty server CA pin must be rejected");
+        ServerProfile malformed_pin = server_profiles[0];
+        malformed_pin.root_pin = "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!";
+        check(!configure_trust(malformed_pin) && !has_trusted_root(malformed_pin),
+              "malformed server CA pin must be rejected");
+        ServerProfile null_pin = server_profiles[0];
+        null_pin.root_pin = nullptr;
+        check(!configure_trust(null_pin) && !has_trusted_root(null_pin),
+              "null server CA pin must be rejected");
+        check(configure_trust(), "invalid default CA policy");
+        std::cout << "PASS: rates, DPAPI, authorization, disconnect. Profile CA: "
+                  << (has_trusted_root() ? "ready" : "missing") << '\n';
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

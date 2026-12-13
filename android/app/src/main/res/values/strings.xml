@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sailframe</string>
+    <string name="key_capture_description">仅在前台控制 Windows 时转发实体键盘快捷键；不读取屏幕内容。</string>
+    <string name="device_number">%1$s %2$s %3$s</string>
+    <string name="last_device">上次 · %1$s %2$s %3$s</string>
+    <string name="invalid_rate">请输入 1 至 144 的整数</string>
+    <style name="Theme.Sailframe" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#202020</item>
+        <item name="android:colorControlActivated">#202020</item>
+        <item name="android:colorControlHighlight">#18000000</item>
+        <item name="android:textColorHighlight">#33000000</item>
+        <item name="android:colorError">#202020</item>
+        <item name="android:windowBackground">#082C35</item>
+        <item name="android:navigationBarColor">#082C35</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

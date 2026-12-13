@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="spinnaker" gradientUnits="userSpaceOnUse" x1="89" y1="7" x2="33" y2="86">
+      <stop stop-color="#58FBD0" offset="0"/>
+      <stop stop-color="#00C5AC" offset=".47"/>
+      <stop stop-color="#007977" offset="1"/>
+    </linearGradient>
+    <linearGradient id="turn" gradientUnits="userSpaceOnUse" x1="87" y1="27" x2="65" y2="87">
+      <stop stop-color="#03B8A6" offset="0"/>
+      <stop stop-color="#005466" offset="1"/>
+    </linearGradient>
+    <linearGradient id="jib" gradientUnits="userSpaceOnUse" x1="99" y1="26" x2="100" y2="88">
+      <stop stop-color="#69F9F1" offset="0"/>
+      <stop stop-color="#12C4F7" offset=".52"/>
+      <stop stop-color="#0070CC" offset="1"/>
+    </linearGradient>
+    <linearGradient id="wake" gradientUnits="userSpaceOnUse" x1="10" y1="98" x2="118" y2="70">
+      <stop stop-color="#1DDDC7" offset="0"/>
+      <stop stop-color="#008BCD" offset=".5"/>
+      <stop stop-color="#003F9D" offset="1"/>
+    </linearGradient>
+    <linearGradient id="keel" gradientUnits="userSpaceOnUse" x1="33" y1="91" x2="80" y2="119">
+      <stop stop-color="#008DAA" offset="0"/>
+      <stop stop-color="#003A93" offset="1"/>
+    </linearGradient>
+    <linearGradient id="daybreak" gradientUnits="userSpaceOnUse" x1="27" y1="21" x2="40" y2="44">
+      <stop stop-color="#FFD659" offset="0"/>
+      <stop stop-color="#FF711B" offset="1"/>
+    </linearGradient>
+  </defs>
+  <circle cx="35" cy="33" r="13" fill="url(#daybreak)"/>
+  <path fill="url(#spinnaker)" d="M6 80 C46 57 69 33 91 7 Q95 2 94 9 L68 80 Q66 86 60 85 C52 83.5 46 82 38 81.4 C26 80.5 18 80 7 84 Q1 85 6 80Z"/>
+  <path fill="url(#turn)" d="M94 9 L68 80 Q66 86 60 85 C52 83.5 46 82 38 81.4 C55 70 79 38 94 9Z"/>
+  <path fill="url(#jib)" d="M76 82 L97 26 Q99 21 100 26 Q104 49 115 62 Q117 65 113 66 Q98 70 78 84 Q74 87 76 82Z"/>
+  <path fill="url(#wake)" d="M9 93 C32 84 49 96 66 94 C85 92 101 74 121 73 Q126 73 122 78 L96 105 C76 125 35 122 9 98 Q5 95 9 93Z"/>
+  <path fill="url(#keel)" d="M9 98 C48 109 78 114 122 78 L96 105 C76 125 35 122 9 98Z"/>
+</svg>

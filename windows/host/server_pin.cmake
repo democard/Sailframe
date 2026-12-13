@@ -1,0 +1,8 @@
+function(sailframe_is_sha256_base64_pin out_variable value)
+  string(LENGTH "${value}" pin_length)
+  if(pin_length EQUAL 44 AND "${value}" MATCHES "^[A-Za-z0-9+/]+[AEIMQUYcgkosw048]=$")
+    set(${out_variable} TRUE PARENT_SCOPE)
+  else()
+    set(${out_variable} FALSE PARENT_SCOPE)
+  endif()
+endfunction()

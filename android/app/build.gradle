@@ -1,0 +1,81 @@
+plugins { id 'com.android.application' }
+
+def env = new Properties()
+def localFile = rootProject.file('private.properties')
+if (localFile.exists()) localFile.withInputStream { env.load(it) }
+def defaultHost = env.getProperty('serverHost', '')
+def defaultPort = env.getProperty('serverPort', '9090').toInteger()
+if (!(defaultHost ==~ /[A-Za-z0-9.:-]*/) || !(defaultPort in 1..65535)) throw new GradleException('Invalid private server')
+def serverCaPin = env.getProperty('serverCaPin', '')
+if (serverCaPin && (!defaultHost || !(serverCaPin ==~ /[A-Za-z0-9+\/]{43}=/))) {
+    throw new GradleException('serverCaPin requires a private server and a Base64 SHA-256 CA fingerprint')
+}
+def secondaryHost = env.getProperty('secondaryHost', '')
+def secondaryPort = env.getProperty('secondaryPort', '9090').toInteger()
+if (!(secondaryHost ==~ /[A-Za-z0-9.:-]*/) || !(secondaryPort in 1..65535)) throw new GradleException('Invalid secondary server')
+def secondaryCaPin = env.getProperty('secondaryCaPin', '')
+if (secondaryCaPin && (!secondaryHost || !(secondaryCaPin ==~ /[A-Za-z0-9+\/]{43}=/))) {
+    throw new GradleException('secondaryCaPin requires a secondary server and a Base64 SHA-256 CA fingerprint')
+}
+def engineDir = rootProject.file('../engine/jniLibs')
+
+android {
+    namespace 'dev.sailframe.remote'
+    compileSdk {
+        version = release(36) { minorApiLevel = 1 }
+    }
+    defaultConfig {
+        applicationId 'dev.sailframe.remote'
+        minSdk 26
+        targetSdk 36
+        versionCode 10
+        versionName '0.1.9'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        buildConfigField 'String','DEFAULT_HOST','"' + defaultHost + '"'
+        buildConfigField 'int','DEFAULT_PORT',defaultPort.toString()
+        buildConfigField 'String','SERVER_CA_PIN','"' + serverCaPin + '"'
+        buildConfigField 'String','SECONDARY_HOST','"' + secondaryHost + '"'
+        buildConfigField 'int','SECONDARY_PORT',secondaryPort.toString()
+        buildConfigField 'String','SECONDARY_CA_PIN','"' + secondaryCaPin + '"'
+    }
+    buildFeatures { buildConfig = true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets {
+        main.jniLibs.srcDirs = []
+        debug.jniLibs.srcDirs = [engineDir]
+        release.jniLibs.srcDirs = [engineDir]
+    }
+    buildTypes {
+        debug { ndk { abiFilters 'arm64-v8a' } }
+        release { ndk { abiFilters 'arm64-v8a' }; minifyEnabled false }
+        studio {
+            debuggable true
+            signingConfig signingConfigs.debug
+            applicationIdSuffix '.studio'
+            versionNameSuffix '-studio'
+            buildConfigField 'String','DEFAULT_HOST','"desk.home"'
+            buildConfigField 'String','SERVER_CA_PIN','""'
+        }
+    }
+    packaging.jniLibs.useLegacyPackaging = false
+    testBuildType = providers.gradleProperty('targetForTests').getOrElse('debug')
+}
+
+tasks.register('checkEngine') {
+    doLast {
+        if (!new File(engineDir,'arm64-v8a/libsailframe.so').isFile())
+            throw new GradleException('Build the ARM64 engine first. See engine/ and README.md.')
+    }
+}
+tasks.configureEach { task ->
+    if (task.name in ['preDebugBuild','preReleaseBuild']) task.dependsOn('checkEngine')
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+}

@@ -1,0 +1,18 @@
+include("${CMAKE_CURRENT_LIST_DIR}/../host/server_pin.cmake")
+
+function(expect_pin value expected label)
+  sailframe_is_sha256_base64_pin(actual "${value}")
+  if(NOT "${actual}" STREQUAL "${expected}")
+    message(FATAL_ERROR "SHA-256 Base64 pin validation failed for ${label}")
+  endif()
+endfunction()
+
+string(REPEAT "A" 43 valid_data)
+expect_pin("${valid_data}=" TRUE "canonical 32-byte digest")
+expect_pin("" FALSE "missing pin")
+string(REPEAT "A" 42 short_data)
+expect_pin("${short_data}=" FALSE "short pin")
+string(REPEAT "A" 42 prefix)
+expect_pin("${prefix}*=" FALSE "invalid alphabet")
+expect_pin("${prefix}B=" FALSE "non-zero trailing pad bits")
+message(STATUS "PASS: server pin configuration contract")

@@ -1,0 +1,91 @@
+#include "protocol.h"
+#include "streams.h"
+
+namespace sailframe {
+namespace {
+// Check before narrowing, including oversized unsigned JSON numbers.
+int64_t number(const Packet& object, const char* key) {
+    auto it = object.find(key);
+    if (it == object.end() || !it->is_number_integer() || *it < 0 || *it > UINT32_MAX)
+        return -1;
+    return it->get<int64_t>();
+}
+} // namespace
+
+bool tablet_hello(const Packet& packet) {
+    if (!packet.is_object()) return false;
+    auto info = packet.find("host_info");
+    if (number(packet, "type") != 3 || info == packet.end() || !info->is_object()) return false;
+    auto platform = info->find("platform");
+    return platform != info->end() && platform->is_string() && *platform == "android";
+}
+
+std::optional<std::string> tablet_device_key(const Packet& hello) {
+    if (!tablet_hello(hello)) return {};
+    auto info = hello.find("host_info");
+    auto trust = info->find("device_trust");
+    if (trust == info->end()) return {};
+    if (!trust->is_object() || number(*trust, "version") != 1) return std::string{};
+    auto key = trust->find("public_key");
+    if (key == trust->end() || !key->is_string()) return std::string{};
+    auto value = key->get<std::string>();
+    if (value.size() != 88) return std::string{};
+    return value;
+}
+
+Packet device_challenge(std::string_view host, std::string_view controller,
+                        std::string_view nonce, std::string_view key) {
+    return {{"type", "device_trust_challenge"}, {"version", 1}, {"host_id", std::string(host)},
+            {"controller_id", std::string(controller)}, {"nonce", std::string(nonce)},
+            {"public_key", std::string(key)}};
+}
+
+std::optional<DeviceProof> read_device_proof(const Packet& packet) {
+    if (!packet.is_object() || !packet.contains("type") || packet.at("type") != "device_trust_proof" ||
+        number(packet, "version") != 1) return {};
+    for (const auto* field : {"nonce", "public_key", "signature"})
+        if (!packet.contains(field) || !packet.at(field).is_string()) return {};
+    DeviceProof result{packet.at("nonce").get<std::string>(),
+                       packet.at("public_key").get<std::string>(),
+                       packet.at("signature").get<std::string>()};
+    if (result.nonce.size() != 44 || result.key.size() != 88 ||
+        result.signature.size() < 12 || result.signature.size() > 108) return {};
+    return result;
+}
+
+Packet host_info(RECT bounds, bool touch) {
+    Packet screen{{"name", display_stream}, {"left", bounds.left}, {"top", bounds.top},
+                  {"right", bounds.right}, {"bottom", bounds.bottom}};
+    Packet info{{"host_name", "Sailframe"}, {"platform", "windows"},
+                {"display_num", 1}, {"displays", Packet::array({screen})},
+                {"supports_native_touch", touch}, {"supports_text_input", true},
+                {"supports_cursor_image", true}, {"supports_video_settings", true},
+                {"supports_high_frame_rate", true}, {"supports_capture_fps", true},
+                {"supports_device_trust", true}};
+    return {{"type", 3}, {"host_info", std::move(info)}};
+}
+
+std::optional<VideoRequest> read_settings(const Packet& packet) {
+    auto it = packet.find("video_settings");
+    if (number(packet, "type") != 11 || it == packet.end()) return {};
+    const auto quality = number(*it, "quality");
+    const auto rate = number(*it, "frame_rate");
+    const auto id = number(*it, "request_id");
+    // Older clients omitted the preference and historically asked for detail.
+    // New Sailframe clients explicitly choose smoothness with preference 0.
+    const auto preference = it->contains("preference") ? number(*it, "preference") : 1;
+    // Older tablets only send a supported codec rate. New ones additionally
+    // tell the frame pump when to sample, without changing the codec contract.
+    const auto cap = it->contains("capture_fps") ? number(*it, "capture_fps") : rate;
+    if (quality < 0 || quality > 2 || preference < 0 || preference > 2 ||
+        id < 1 || cap < 1 || cap > rate ||
+        (rate != 30 && rate != 60 && rate != 120 && rate != 144)) return {};
+    return VideoRequest{int(quality), int(rate), int(cap), int(preference), uint32_t(id)};
+}
+
+Packet VideoRequest::reply(bool applied) const {
+    Packet settings{{"request_id", id}, {"quality", quality}, {"frame_rate", encoder_fps},
+                    {"capture_fps", capture_fps}, {"preference", preference}, {"accepted", applied}};
+    return {{"type", 12}, {"video_settings", std::move(settings)}};
+}
+} // namespace sailframe

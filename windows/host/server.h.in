@@ -1,0 +1,42 @@
+#pragma once
+#include <cstddef>
+#include <string_view>
+
+namespace sailframe {
+constexpr bool valid_sha256_base64_pin(std::string_view pin) {
+    if (pin.size() != 44 || pin[43] != '=') return false;
+    constexpr std::string_view alphabet =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (std::size_t i = 0; i < 43; ++i)
+        if (alphabet.find(pin[i]) == std::string_view::npos) return false;
+    // A 32-byte digest leaves two zero padding bits in the final data character.
+    return std::string_view("AEIMQUYcgkosw048").find(pin[42]) != std::string_view::npos;
+}
+
+constexpr bool valid_sha256_base64_pin(const char* pin) {
+    return pin != nullptr && valid_sha256_base64_pin(std::string_view(pin));
+}
+
+struct ServerProfile {
+    const char* id;
+    const wchar_t* name;
+    const char* host;
+    int port;
+    const char* root_pin;
+    const char* endpoint;
+};
+
+inline constexpr ServerProfile server_profiles[] = {
+    {"primary", L"主服务器", "@serverHost@", @serverPort@, "@serverCaPin@",
+     "@serverHost@:@serverPort@"},
+    {"secondary", L"备用服务器", "@secondaryHost@", @secondaryPort@,
+     "@secondaryCaPin@", "@secondaryHost@:@secondaryPort@"},
+};
+inline constexpr std::size_t server_profile_count = sizeof(server_profiles) / sizeof(server_profiles[0]);
+
+constexpr const ServerProfile* find_server_profile(std::string_view id) {
+    for (const auto& profile : server_profiles)
+        if (id == profile.id) return &profile;
+    return nullptr;
+}
+} // namespace sailframe
