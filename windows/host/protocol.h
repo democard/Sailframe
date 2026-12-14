@@ -24,4 +24,6 @@ struct VideoRequest {
     Packet reply(bool applied) const;
 };
 std::optional<VideoRequest> read_settings(const Packet& packet);
+std::optional<bool> read_privacy_screen(const Packet& packet);
+Packet privacy_screen_state(bool enabled, bool accepted = true);
 } // namespace sailframe

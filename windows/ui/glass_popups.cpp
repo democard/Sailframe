@@ -491,24 +491,24 @@ class ServerDialog {
             }
 
             auto field_box = [&](float x, float y, float w, float h) {
-                theme::box(g, x, y, w, h, 9.f, 0xff0a202d);
+                theme::box(g, x, y, w, h, 9.f, 0xff0a1826);
                 theme::box(g, x + 0.5f, y + 0.5f, w - 1.f, h - 1.f, 9.f, theme::field_rim, 1.0f);
             };
 
             theme::label(g, L"名称（可选，如：我的服务器）", 24.f, 56.f, 380.f, 18.f,
-                         12.f, theme::label_mint, false, StringAlignmentNear, L"Microsoft YaHei UI", false);
+                         12.f, theme::label_mist, false, StringAlignmentNear, L"Microsoft YaHei UI", false);
             field_box(24.f, 78.f, 380.f, 34.f);
 
             theme::label(g, L"服务器地址（域名或 IPv4）", 24.f, 124.f, 264.f, 18.f,
-                         12.f, theme::label_mint, false, StringAlignmentNear, L"Microsoft YaHei UI", false);
+                         12.f, theme::label_mist, false, StringAlignmentNear, L"Microsoft YaHei UI", false);
             field_box(24.f, 146.f, 266.f, 34.f);
 
             theme::label(g, L"端口", 302.f, 124.f, 102.f, 18.f,
-                         12.f, theme::label_mint, false, StringAlignmentNear, L"Microsoft YaHei UI", false);
+                         12.f, theme::label_mist, false, StringAlignmentNear, L"Microsoft YaHei UI", false);
             field_box(302.f, 146.f, 102.f, 34.f);
 
             theme::label(g, L"根证书 SHA-256 指纹（可选，留空使用系统证书）", 24.f, 192.f, 380.f, 18.f,
-                         12.f, theme::label_mint, false, StringAlignmentNear, L"Microsoft YaHei UI", false);
+                         12.f, theme::label_mist, false, StringAlignmentNear, L"Microsoft YaHei UI", false);
             field_box(24.f, 214.f, 380.f, 34.f);
 
             if (!error_.empty()) {
@@ -519,15 +519,15 @@ class ServerDialog {
                              12.f, theme::muted, false, StringAlignmentNear, L"Microsoft YaHei UI", false);
             }
 
-            Pen foot_div(0x24e1fff1, 1.0f);
+            Pen foot_div(0x22e6eff7, 1.0f);
             g.DrawLine(&foot_div, 24.f, float(dlg_h - 76), float(dlg_w - 24), float(dlg_h - 76));
 
             {
                 const bool hov = hit_ == hit_cancel;
                 const bool prs = press_ == hit_cancel;
                 theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 11.f,
-                           prs ? 0x52e2fff3 : hov ? 0x3ce2fff3 : 0x26e2fff3);
-                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 11.f, 0x58e3fff4, 1.0f);
+                           prs ? 0x40e6eff7 : hov ? 0x2ee6eff7 : 0x1ee6eff7);
+                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 11.f, 0x50e6eff7, 1.0f);
                 theme::label(g, L"取消", 24.f, float(dlg_h - 62), 120.f, 40.f,
                              14.f, theme::white, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
             }
@@ -548,7 +548,7 @@ class ServerDialog {
     LRESULT message(UINT msg, WPARAM w, LPARAM l) {
         switch (msg) {
         case WM_CREATE: {
-            edit_brush_ = CreateSolidBrush(RGB(0x0A, 0x20, 0x2D));
+            edit_brush_ = CreateSolidBrush(RGB(0x0A, 0x18, 0x26));
             edit_font_ = CreateFontW(-px(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
@@ -572,7 +572,7 @@ class ServerDialog {
         case WM_CTLCOLOREDIT: {
             HDC hdc = reinterpret_cast<HDC>(w);
             SetTextColor(hdc, RGB(0xF8, 0xFB, 0xFC));
-            SetBkColor(hdc, RGB(0x0A, 0x20, 0x2D));
+            SetBkColor(hdc, RGB(0x0A, 0x18, 0x26));
             return reinterpret_cast<LRESULT>(edit_brush_);
         }
         case WM_SETCURSOR:
@@ -801,15 +801,15 @@ class ConfirmDialog {
                              RectF{24.f, 56.f, float(dlg_w - 48), 62.f}, &fmt, &brush);
             }
 
-            Pen foot_div(0x24e1fff1, 1.0f);
+            Pen foot_div(0x22e6eff7, 1.0f);
             g.DrawLine(&foot_div, 24.f, float(dlg_h - 76), float(dlg_w - 24), float(dlg_h - 76));
 
             {
                 const bool hov = hit_ == hit_cancel;
                 const bool prs = press_ == hit_cancel;
                 theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 11.f,
-                           prs ? 0x52e2fff3 : hov ? 0x3ce2fff3 : 0x26e2fff3);
-                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 11.f, 0x58e3fff4, 1.0f);
+                           prs ? 0x40e6eff7 : hov ? 0x2ee6eff7 : 0x1ee6eff7);
+                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 11.f, 0x50e6eff7, 1.0f);
                 theme::label(g, L"取消", 24.f, float(dlg_h - 62), 120.f, 40.f,
                              14.f, theme::white, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
             }

@@ -61,7 +61,7 @@ Packet host_info(RECT bounds, bool touch) {
                 {"supports_native_touch", touch}, {"supports_text_input", true},
                 {"supports_cursor_image", true}, {"supports_video_settings", true},
                 {"supports_high_frame_rate", true}, {"supports_capture_fps", true},
-                {"supports_device_trust", true}};
+                {"supports_device_trust", true}, {"supports_privacy_screen", true}};
     return {{"type", 3}, {"host_info", std::move(info)}};
 }
 
@@ -87,5 +87,20 @@ Packet VideoRequest::reply(bool applied) const {
     Packet settings{{"request_id", id}, {"quality", quality}, {"frame_rate", encoder_fps},
                     {"capture_fps", capture_fps}, {"preference", preference}, {"accepted", applied}};
     return {{"type", 12}, {"video_settings", std::move(settings)}};
+}
+
+std::optional<bool> read_privacy_screen(const Packet& packet) {
+    if (!packet.is_object()) return {};
+    auto type = packet.find("type");
+    auto enabled = packet.find("enabled");
+    if (type == packet.end() || !type->is_string() || *type != "privacy_screen" ||
+        enabled == packet.end() || !enabled->is_boolean()) {
+        return {};
+    }
+    return enabled->get<bool>();
+}
+
+Packet privacy_screen_state(bool enabled, bool accepted) {
+    return {{"type", "privacy_screen_state"}, {"enabled", enabled}, {"accepted", accepted}};
 }
 } // namespace sailframe

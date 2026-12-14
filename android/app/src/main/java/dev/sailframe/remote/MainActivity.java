@@ -7,6 +7,7 @@ import android.app.*;
 import android.content.*;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.os.*;
 import android.provider.Settings;
@@ -31,7 +32,7 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
-        getWindow().setBackgroundDrawable(new ColorDrawable(0xff082c35));
+        getWindow().setBackgroundDrawable(new ColorDrawable(0xff0a1926));
         ui = new Ui(this);
         prefs = new ConnectionSettings(this);
         home = new Home(this);
@@ -297,8 +298,8 @@ public final class MainActivity extends Activity {
         sw.setTextSize(16);
         sw.setTextColor(INK);
         int[][] states = {{android.R.attr.state_checked}, {}};
-        sw.setThumbTintList(new ColorStateList(states, new int[] {AMBER, 0xffd3e5e4}));
-        sw.setTrackTintList(new ColorStateList(states, new int[] {0x66f6d99a, 0x449fb6c2}));
+        sw.setThumbTintList(new ColorStateList(states, new int[] {SUN_GOLD, 0xffcbd8e3}));
+        sw.setTrackTintList(new ColorStateList(states, new int[] {0x66f5c982, 0x449bb1c4}));
         sw.setChecked(initial);
         sw.setOnCheckedChangeListener((v, on) -> change.accept(on));
         ui.add(body, sw, MATCH_PARENT, 51, 10);
@@ -363,19 +364,43 @@ public final class MainActivity extends Activity {
         menu.setPadding(gap, gap, gap, gap);
         addMenuItem(menu, R.drawable.ic_screen, "画面设置", this::picture);
         addMenuItem(menu, R.drawable.ic_network, "网络状态", this::network);
+        boolean showPrivacy = session != null && session.supportsPrivacyScreen();
+        if (showPrivacy) {
+            LinearLayout privacyItem = addMenuItem(menu, R.drawable.ic_eye, "隐私屏", () -> {
+                if (session != null) session.togglePrivacyScreen();
+                dismiss();
+            });
+            ImageView icon = (ImageView) privacyItem.getChildAt(0);
+            TextView label = (TextView) privacyItem.getChildAt(1);
+            Runnable syncPrivacyItem = () -> {
+                boolean on = session != null && session.privacyScreenEnabled();
+                icon.setImageResource(on ? R.drawable.ic_hidden : R.drawable.ic_eye);
+                icon.setColorFilter(on ? 0xff0284c7 : LIGHT_INK);
+                label.setTextColor(on ? 0xff0284c7 : LIGHT_INK);
+                label.setTypeface(Typeface.create(
+                        "sans-serif", on ? Typeface.BOLD : Typeface.NORMAL));
+                ui.lightTap(privacyItem, "隐私屏", on ? 0x180284c7 : 0, 14, () -> {
+                    if (session != null) session.togglePrivacyScreen();
+                    dismiss();
+                });
+            };
+            refreshPanel = syncPrivacyItem;
+            syncPrivacyItem.run();
+        }
         addMenuItem(menu, R.drawable.ic_exit, "断开连接", this::confirmEnd);
         d.setContentView(menu);
-        menuAnchor.position(d.getWindow(), ui.dp(276), ui.dp(84));
+        menuAnchor.position(d.getWindow(), ui.dp(showPrivacy ? 348 : 276), ui.dp(84));
         d.show();
     }
 
-    private void addMenuItem(LinearLayout menu, int glyph, String label, Runnable action) {
+    private LinearLayout addMenuItem(LinearLayout menu, int glyph, String label, Runnable action) {
         LinearLayout item = ui.column();
         item.setGravity(Gravity.CENTER);
         ui.add(item, ui.mark(glyph, LIGHT_INK, 0), 23, 23, 0);
         ui.add(item, ui.text(label, 14, LIGHT_INK, false, false), WRAP_CONTENT, WRAP_CONTENT, 7);
         ui.lightTap(item, label, 0, 14, action);
         ui.grow(menu, item, MATCH_PARENT);
+        return item;
     }
 
     private void network() {
@@ -442,11 +467,24 @@ public final class MainActivity extends Activity {
         }), MATCH_PARENT, 54, 12);
         View text = ui.lightLine(R.drawable.ic_type, "发送文字", this::sendText);
         ui.add(body, text, MATCH_PARENT, 54, 0);
+        View privacy = ui.lightAction(R.drawable.ic_eye, "开启隐私屏", () -> {
+            if (session != null) session.togglePrivacyScreen();
+            dismiss();
+        });
+        ui.add(body, privacy, MATCH_PARENT, 54, 0);
         ui.add(body, ui.lightLine(R.drawable.ic_screen, "画质与帧率", this::picture), MATCH_PARENT, 54, 0);
         ui.add(body, ui.lightLine(R.drawable.ic_exit, "断开连接", this::confirmEnd), MATCH_PARENT, 54, 0);
         refreshPanel = () -> {
             stats.setText(session.summary());
             text.setVisibility(session.supportsText() ? View.VISIBLE : View.GONE);
+            boolean supported = session.supportsPrivacyScreen();
+            privacy.setVisibility(supported ? View.VISIBLE : View.GONE);
+            if (supported) {
+                boolean on = session.privacyScreenEnabled();
+                LinearLayout row = (LinearLayout) privacy;
+                ((ImageView) row.getChildAt(0)).setImageResource(on ? R.drawable.ic_hidden : R.drawable.ic_eye);
+                ((TextView) row.getChildAt(2)).setText(on ? "关闭隐私屏" : "开启隐私屏");
+            }
         };
         sessionInfoChanged();
     }

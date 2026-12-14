@@ -64,15 +64,15 @@ final class SessionOrb extends ImageView {
     private void applyRing() {
         GradientDrawable ring = new GradientDrawable();
         ring.setShape(GradientDrawable.OVAL);
-        ring.setColor(0xd9202020);
+        ring.setColor(0xdc101e2b);
         if ("局域网".equals(route) || "直连".equals(route)) {
-            ring.setStroke(ui.dp(3), Ui.GREEN);
+            ring.setStroke(ui.dp(3), Ui.SKY);
         } else if ("P2P".equals(route)) {
-            ring.setStroke(ui.dp(3), Ui.CYAN);
+            ring.setStroke(ui.dp(3), Ui.AZURE);
         } else if ("中继".equals(route)) {
-            ring.setStroke(ui.dp(3), Ui.AMBER);
+            ring.setStroke(ui.dp(3), Ui.TERRACOTTA);
         } else {
-            ring.setStroke(ui.dp(1), 0x42ffffff);
+            ring.setStroke(ui.dp(1), 0x48e6eff7);
         }
         setBackground(ring);
     }

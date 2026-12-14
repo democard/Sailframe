@@ -35,8 +35,8 @@ final class ServerSheet {
             LinearLayout card = ui.column();
             int padX = ui.dp(14), padY = ui.dp(10);
             card.setPadding(padX, padY, padX, padY);
-            card.setBackground(ui.tile(selected ? 0x26ffffff : 0x36061520, 14,
-                    selected ? 0x66f6d99a : 0x22e2eef4));
+            card.setBackground(ui.tile(selected ? 0x24fff4e0 : 0x44081522, 14,
+                    selected ? 0x78f5c982 : 0x26e6eff7));
             card.setOnClickListener(v -> app.applyServer(profile));
             card.setFocusable(true);
             card.setContentDescription(profile.name + " " + profile.address());
@@ -60,7 +60,7 @@ final class ServerSheet {
                     if (!app.isDialogShowing(owner)) return;
                     if (rtt >= 0) {
                         rttBadge.setText(rtt + " ms");
-                        rttBadge.setTextColor(rtt < 40 ? GREEN : (rtt < 100 ? AMBER : RED));
+                        rttBadge.setTextColor(rtt < 40 ? SKY : (rtt < 100 ? SUN_GOLD : RED));
                     } else {
                         rttBadge.setText("超时");
                         rttBadge.setTextColor(RED);

@@ -56,6 +56,8 @@ bool copy_text(HWND owner, const std::wstring& text) {
 LRESULT CALLBACK button_proc(HWND button, UINT msg, WPARAM w, LPARAM l,
                              UINT_PTR id, DWORD_PTR ref_data) {
     switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
     case WM_SETCURSOR:
         SetCursor(LoadCursor(nullptr, IDC_HAND));
         return TRUE;
@@ -94,9 +96,13 @@ class Window {
     bool keyboard_focus_ = false;
     bool video_running_ = false;
     bool modal_open_ = false;
+    bool moving_ = false;
+    bool dragging_ = false;
     bool mouse_tracked_ = false;
     int cap_hover_ = 0;
     int cap_press_ = 0;
+    POINT drag_start_screen_{};
+    POINT drag_start_win_{};
     ULONGLONG active_since_ = 0;
     std::function<View()> poll_;
     std::function<bool(Action)> act_;
@@ -146,14 +152,14 @@ class Window {
                         : (prs ? 0x42ffffff : 0x28ffffff);
                 theme::box(g, float(x), float(cap_btn_y), float(cap_btn_s), float(cap_btn_s), 9.f, fill);
             }
-            Pen pen(hov || prs ? theme::white : 0xccedf6f4, 1.5f);
+            Pen pen(hov || prs ? theme::white : 0xcce4edf5, 1.5f);
             pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
             const float cx = float(x) + cap_btn_s / 2.f;
             const float cy = float(cap_btn_y) + cap_btn_s / 2.f;
             if (kind == 1) {
                 g.DrawLine(&pen, cx - 5.5f, cy, cx + 5.5f, cy);
             } else {
-                theme::draw_close_x(g, cx, cy, 4.8f, hov || prs ? theme::white : 0xccedf6f4, 1.5f);
+                theme::draw_close_x(g, cx, cy, 4.8f, hov || prs ? theme::white : 0xcce4edf5, 1.5f);
             }
         };
         draw_btn(1, cap_min_x);
@@ -163,7 +169,7 @@ class Window {
     void sync_video_timer() {
         if (!hwnd_) return;
         const bool want = backdrop_.has_video() && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) &&
-                          !modal_open_ && panel_.view.phase != Phase::active;
+                          !modal_open_ && !moving_ && !dragging_ && panel_.view.phase != Phase::active;
         if (want && !video_running_) {
             if (SetTimer(hwnd_, video_timer, 40, nullptr)) video_running_ = true;
         } else if (!want && video_running_) {
@@ -468,6 +474,19 @@ class Window {
             paint_caption(g);
         }
         BitBlt(dc, 0, 0, pw, ph, frame_dib_.dc, 0, 0, SRCCOPY);
+        RECT cr{};
+        if (GetClientRect(hwnd_, &cr) && (cr.right > pw || cr.bottom > ph)) {
+            HBRUSH fill = CreateSolidBrush(RGB(0x0A, 0x19, 0x26));
+            if (cr.right > pw) {
+                RECT right_strip{pw, 0, cr.right, cr.bottom};
+                FillRect(dc, &right_strip, fill);
+            }
+            if (cr.bottom > ph) {
+                RECT bottom_strip{0, ph, std::min(pw, int(cr.right)), cr.bottom};
+                FillRect(dc, &bottom_strip, fill);
+            }
+            DeleteObject(fill);
+        }
     }
 
     LRESULT message(UINT msg, WPARAM w, LPARAM l) {
@@ -477,10 +496,8 @@ class Window {
             DwmSetWindowAttribute(hwnd_, 20, &dark, sizeof(dark));
             DWORD corner = 2;
             DwmSetWindowAttribute(hwnd_, 33, &corner, sizeof(corner));
-            COLORREF border = RGB(0x28, 0x66, 0x72);
+            COLORREF border = RGB(0x34, 0x52, 0x6C);
             DwmSetWindowAttribute(hwnd_, 34, &border, sizeof(border));
-            MARGINS shadow{0, 0, 0, 1};
-            DwmExtendFrameIntoClientArea(hwnd_, &shadow);
             for (auto id : controls) {
                 HWND b = CreateWindow(L"BUTTON", L"", WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
                                       0, 0, 0, 0, hwnd_, reinterpret_cast<HMENU>(INT_PTR(id)),
@@ -500,15 +517,22 @@ class Window {
             tray_.add(panel_.view);
             return SetTimer(hwnd_, refresh_timer, 130, nullptr) ? 0 : -1;
         }
-        case WM_NCHITTEST: {
-            POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-            ScreenToClient(hwnd_, &pt);
-            if (cap_hit(pt.x, pt.y) != 0) return HTCLIENT;
-            const int lx = MulDiv(pt.x, 96, dpi_), ly = MulDiv(pt.y, 96, dpi_);
-            if (ly < card_y || lx < card_x || lx > card_x + card_w || ly > card_y + card_h)
-                return HTCAPTION;
+        case WM_NCACTIVATE:
+            return TRUE;
+        case WM_NCPAINT:
+            return 0;
+        case WM_CTLCOLORBTN:
+            return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
+        case WM_ENTERSIZEMOVE:
+            moving_ = true;
+            sync_video_timer();
+            return 0;
+        case WM_EXITSIZEMOVE:
+            moving_ = false;
+            sync_video_timer();
+            return 0;
+        case WM_NCHITTEST:
             return HTCLIENT;
-        }
         case WM_SETCURSOR:
             if (LOWORD(l) == HTCLIENT && cap_hover_ != 0) {
                 SetCursor(LoadCursor(nullptr, IDC_HAND));
@@ -516,6 +540,14 @@ class Window {
             }
             break;
         case WM_MOUSEMOVE: {
+            if (dragging_) {
+                POINT screen_pt{};
+                GetCursorPos(&screen_pt);
+                const int nx = drag_start_win_.x + (screen_pt.x - drag_start_screen_.x);
+                const int ny = drag_start_win_.y + (screen_pt.y - drag_start_screen_.y);
+                SetWindowPos(hwnd_, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                return 0;
+            }
             const int h = cap_hit(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             if (h != cap_hover_) {
                 cap_hover_ = h;
@@ -545,9 +577,24 @@ class Window {
                 InvalidateRect(hwnd_, &cap_rc, FALSE);
                 return 0;
             }
-            break;
+            POINT screen_pt{};
+            GetCursorPos(&screen_pt);
+            RECT wr{};
+            GetWindowRect(hwnd_, &wr);
+            dragging_ = true;
+            drag_start_screen_ = screen_pt;
+            drag_start_win_ = {wr.left, wr.top};
+            sync_video_timer();
+            SetCapture(hwnd_);
+            return 0;
         }
         case WM_LBUTTONUP:
+            if (dragging_) {
+                dragging_ = false;
+                if (GetCapture() == hwnd_) ReleaseCapture();
+                sync_video_timer();
+                return 0;
+            }
             if (cap_press_ != 0) {
                 const int p = cap_press_;
                 cap_press_ = 0;
@@ -563,6 +610,11 @@ class Window {
             }
             break;
         case WM_CAPTURECHANGED:
+        case WM_CANCELMODE:
+            if (dragging_) {
+                dragging_ = false;
+                sync_video_timer();
+            }
             if (cap_press_ != 0) {
                 cap_press_ = 0;
                 const RECT cap_rc = caption_rect();
@@ -619,13 +671,10 @@ class Window {
             if (w == refresh_timer) {
                 update();
             } else if (w == video_timer) {
-                if (!IsIconic(hwnd_) && IsWindowVisible(hwnd_) && !modal_open_ &&
+                if (!IsIconic(hwnd_) && IsWindowVisible(hwnd_) && !modal_open_ && !moving_ && !dragging_ &&
                     panel_.view.phase != Phase::active && backdrop_.advance_frame(dpi_, panel_)) {
-                    redraw(false);
-                    for (auto id : controls) {
-                        HWND child = GetDlgItem(hwnd_, id);
-                        if (child && IsWindowVisible(child)) InvalidateRect(child, nullptr, FALSE);
-                    }
+                    RedrawWindow(hwnd_, nullptr, nullptr,
+                                 RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_NOERASE);
                 } else {
                     sync_video_timer();
                 }
@@ -750,15 +799,24 @@ public:
 
     int run(HINSTANCE instance) {
         instance_ = instance;
+        HBRUSH bg_brush = CreateSolidBrush(RGB(0x0A, 0x19, 0x26));
         WNDCLASS cls{};
         cls.hInstance = instance;
         cls.lpfnWndProc = dispatch;
         cls.lpszClassName = class_name;
         cls.hIcon = LoadIcon(instance, MAKEINTRESOURCE(101));
         cls.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        if (!backdrop_.load(instance) || !RegisterClass(&cls)) return 1;
+        cls.hbrBackground = bg_brush;
+        if (!backdrop_.load(instance) || !RegisterClass(&cls)) {
+            if (bg_brush) DeleteObject(bg_brush);
+            return 1;
+        }
         if (!CreateWindow(class_name, L"Sailframe", style, CW_USEDEFAULT, CW_USEDEFAULT,
-                          width, height, nullptr, nullptr, instance, this)) return 1;
+                          width, height, nullptr, nullptr, instance, this)) {
+            UnregisterClass(class_name, instance);
+            if (bg_brush) DeleteObject(bg_brush);
+            return 1;
+        }
         ShowWindow(hwnd_, (start_hidden_ && tray_.added()) ? SW_HIDE : SW_SHOWNORMAL);
         sync_video_timer();
 
@@ -784,6 +842,8 @@ public:
             TranslateMessage(&msg);
             DispatchMessage(&msg);
         }
+        UnregisterClass(class_name, instance);
+        if (bg_brush) DeleteObject(bg_brush);
         return 0;
     }
 };

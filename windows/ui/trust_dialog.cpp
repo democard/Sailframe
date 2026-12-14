@@ -141,7 +141,7 @@ class TrustDialog {
                 const int all_state = picked == total ? 1 : (picked > 0 ? 2 : 0);
                 draw_checkbox(g, 24.f, 72.f, all_state);
                 theme::label(g, L"全选", 50.f, 68.f, 80.f, 26.f, 13.5f,
-                             hit_kind_ == hit_select_all ? theme::white : theme::label_mint, true,
+                             hit_kind_ == hit_select_all ? theme::white : theme::label_mist, true,
                              StringAlignmentNear, L"Microsoft YaHei UI", false);
                 theme::label(g, L"已选 " + std::to_wstring(picked) + L" / " + std::to_wstring(total),
                              220.f, 68.f, float(dlg_w - 244), 26.f, 12.f, theme::muted, false,
@@ -162,7 +162,7 @@ class TrustDialog {
                     const ARGB fill = prs ? 0x26ffffff : chk ? 0x1effffff : hov ? 0x14ffffff : 0x34061520;
                     theme::box(g, float(list_x), ry, rw, float(row_h), 12.f, fill);
                     theme::box(g, float(list_x), ry, rw, float(row_h), 12.f,
-                               chk ? 0x66f6d99a : (hov ? 0x3ce2eef4 : 0x22e2eef4), 1.0f);
+                               chk ? 0x78f5c982 : (hov ? 0x3ce2eef4 : 0x22e2eef4), 1.0f);
                     draw_checkbox(g, float(list_x + 14), ry + 17.f, chk ? 1 : 0);
                     theme::label(g, items_[i].title, float(list_x + 44), ry + 7.f, float(list_w - 64), 20.f,
                                  13.5f, theme::white, true, StringAlignmentNear, L"Microsoft YaHei UI", false);

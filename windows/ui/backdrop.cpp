@@ -49,13 +49,17 @@ void Backdrop::ensure(UINT dpi, const Panel& panel) {
         og.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         og.ScaleTransform(dpi / 96.f, dpi / 96.f);
 
-        LinearGradientBrush top_tint(PointF{0.f, 0.f}, PointF{0.f, float(height) * 0.34f},
-                                     Color(0x5c002630), Color(0x00002630));
-        og.FillRectangle(&top_tint, RectF(0.f, 0.f, float(width), float(height) * 0.34f));
-        LinearGradientBrush bot_tint(PointF{0.f, float(height) * 0.68f}, PointF{0.f, float(height)},
-                                     Color(0x00001b2b), Color(0x62001b2b));
-        og.FillRectangle(&bot_tint, RectF(0.f, float(height) * 0.68f,
-                                          float(width), float(height) * 0.32f));
+        LinearGradientBrush top_tint(PointF{0.f, 0.f}, PointF{0.f, float(height) * 0.32f},
+                                     Color(0x4c091826), Color(0x00091826));
+        og.FillRectangle(&top_tint, RectF(0.f, 0.f, float(width), float(height) * 0.32f));
+        LinearGradientBrush bot_tint(PointF{0.f, float(height) * 0.70f}, PointF{0.f, float(height)},
+                                     Color(0x0007131e), Color(0x6407131e));
+        og.FillRectangle(&bot_tint, RectF(0.f, float(height) * 0.70f,
+                                          float(width), float(height) * 0.30f));
+        LinearGradientBrush right_tint(PointF{float(width) * 0.44f, 0.f}, PointF{float(width), 0.f},
+                                       Color(0x0007131e), Color(0x3407131e));
+        og.FillRectangle(&right_tint, RectF(float(width) * 0.44f, 0.f,
+                                            float(width) * 0.56f, float(height)));
         panel.paint_glass(og);
     }
 
@@ -100,7 +104,7 @@ void Backdrop::blur_card_and_overlay(UINT dpi) {
                 dst[sx] = 0xff000000u | (r << 16) | (g << 8) | b;
             }
         }
-        const int rad = std::max(1, MulDiv(34, dpi, 96));
+        const int rad = std::max(1, MulDiv(30, dpi, 96));
         const int r2 = rad * rad;
         for (int dy = 0; dy < bh; ++dy) {
             const int fy = (dy * (sh - 1) * 256) / std::max(1, bh - 1);

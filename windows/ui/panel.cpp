@@ -28,7 +28,7 @@ void devices(Graphics& g) {
     g.DrawLine(&pen, 18, 42, 38, 42);
     theme::box(g, 72, 6, 28, 37, 5, theme::muted, 2.2f);
     g.DrawLine(&pen, 83, 38, 89, 38);
-    SolidBrush dot(theme::mint);
+    SolidBrush dot(theme::sky);
     for (int i = 0; i < 4; ++i) g.FillEllipse(&dot, 41 + i * 8, 17, 3, 3);
 }
 
@@ -36,13 +36,14 @@ void brand_mark(Graphics& g, float x, float y) {
     auto state = g.Save();
     g.TranslateTransform(x, y);
     g.ScaleTransform(0.75f, 0.75f);
-    SolidBrush sun(0xfff9cc7b);
+    SolidBrush sun(0xffffcf7d);
     g.FillEllipse(&sun, 7.5f, 7.5f, 9.0f, 9.0f);
-    SolidBrush sail(0xfff4fffa);
+    SolidBrush sail(0xfffcf8f0);
     PointF main_sail[] = {{9.f, 29.f}, {35.f, 4.f}, {25.f, 29.f}, {9.f, 32.f}};
     g.FillPolygon(&sail, main_sail, 4);
+    SolidBrush warm_jib(0xfff28b54);
     PointF jib[] = {{29.f, 28.f}, {36.f, 8.f}, {40.f, 23.f}, {29.f, 28.f}};
-    g.FillPolygon(&sail, jib, 4);
+    g.FillPolygon(&warm_jib, jib, 4);
     GraphicsPath hull;
     hull.AddBezier(4.f, 35.f, 13.f, 34.f, 20.f, 37.f, 28.f, 34.f);
     hull.AddBezier(28.f, 34.f, 34.f, 32.f, 40.f, 29.f, 45.f, 27.f);
@@ -162,17 +163,17 @@ const wchar_t* Panel::caption(Control control) const {
 void Panel::paint_glass(Graphics& g) const {
     for (int i = 0; i < 3; ++i) {
         const float pad = float(3 - i) * 2.5f;
-        const ARGB tone = i == 0 ? 0x0c001420 : (i == 1 ? 0x16001420 : 0x24001420);
+        const ARGB tone = i == 0 ? 0x0e040c14 : (i == 1 ? 0x18040c14 : 0x28040c14);
         theme::box(g, float(card_x) - pad, float(card_y) - pad + 4.f,
-                   float(card_w) + pad * 2.f, float(card_h) + pad * 2.f, 34.f + pad, tone);
+                   float(card_w) + pad * 2.f, float(card_h) + pad * 2.f, 30.f + pad, tone);
     }
 
     GraphicsPath glass_path;
-    theme::add_rounded(glass_path, float(card_x), float(card_y), float(card_w), float(card_h), 34.f);
+    theme::add_rounded(glass_path, float(card_x), float(card_y), float(card_w), float(card_h), 30.f);
     {
         LinearGradientBrush tint(PointF{float(card_x), float(card_y)},
                                  PointF{float(card_x + card_w), float(card_y + card_h)},
-                                 Color(0x36effff4), Color(0x52072432));
+                                 Color(0x46152a3d), Color(0x68091725));
         g.FillPath(&tint, &glass_path);
     }
     {
@@ -181,8 +182,8 @@ void Panel::paint_glass(Graphics& g) const {
         GraphicsPath tl;
         tl.AddEllipse(float(card_x - 70), float(card_y - 60), 320.f, 210.f);
         PathGradientBrush tl_brush(&tl);
-        tl_brush.SetCenterColor(Color(0x28fff9d3));
-        Color tl_edge(0x00fff9d3);
+        tl_brush.SetCenterColor(Color(0x28ffe2b2));
+        Color tl_edge(0x00ffe2b2);
         int one = 1;
         tl_brush.SetSurroundColors(&tl_edge, &one);
         g.FillEllipse(&tl_brush, float(card_x - 70), float(card_y - 60), 320.f, 210.f);
@@ -190,8 +191,8 @@ void Panel::paint_glass(Graphics& g) const {
         GraphicsPath br;
         br.AddEllipse(float(card_x + card_w - 220), float(card_y + card_h - 140), 300.f, 200.f);
         PathGradientBrush br_brush(&br);
-        br_brush.SetCenterColor(Color(0x2cb1fff2));
-        Color br_edge(0x00b1fff2);
+        br_brush.SetCenterColor(Color(0x1e6eaee0));
+        Color br_edge(0x006eaee0);
         br_brush.SetSurroundColors(&br_edge, &one);
         g.FillEllipse(&br_brush, float(card_x + card_w - 220), float(card_y + card_h - 140), 300.f, 200.f);
         g.Restore(state);
@@ -200,16 +201,16 @@ void Panel::paint_glass(Graphics& g) const {
     {
         LinearGradientBrush rim(PointF{float(card_x), float(card_y)},
                                 PointF{float(card_x + card_w), float(card_y + card_h)},
-                                Color(0xc8fff9df), Color(0x88dcfff2));
-        Color cols[] = {Color(0xd2fff9df), Color(0x38dbfff2), Color(0x28d1fff2), Color(0x94dcfff2)};
+                                Color(0xccffeed4), Color(0x7898c0dc));
+        Color cols[] = {Color(0xccffeed4), Color(0x36d8e6f2), Color(0x26b4cfe6), Color(0x7898c0dc)};
         REAL pos[] = {0.0f, 0.28f, 0.68f, 1.0f};
         rim.SetInterpolationColors(cols, pos, 4);
-        Pen pen(&rim, 1.5f);
+        Pen pen(&rim, 1.4f);
         theme::box(g, float(card_x) + 0.5f, float(card_y) + 0.5f,
-                   float(card_w) - 1.f, float(card_h) - 1.f, 34.f, 0x38e4fff5, 1.0f);
+                   float(card_w) - 1.f, float(card_h) - 1.f, 30.f, 0x2ce6eff7, 1.0f);
         GraphicsPath rim_path;
         theme::add_rounded(rim_path, float(card_x) + 0.8f, float(card_y) + 0.8f,
-                           float(card_w) - 1.6f, float(card_h) - 1.6f, 33.5f);
+                           float(card_w) - 1.6f, float(card_h) - 1.6f, 29.5f);
         g.DrawPath(&pen, &rim_path);
     }
 
@@ -223,29 +224,29 @@ void Panel::button(Graphics& g, Control control, bool hover, bool pressed, bool 
         // Match the enclosing field_pair translucent tint seamlessly; render icon only.
         SolidBrush match_field(theme::field_fill);
         g.FillRectangle(&match_field, -1.f, -1.f, w + 2.f, h + 2.f);
-        if (focus) theme::box(g, 3.f, 3.f, w - 6.f, h - 6.f, 9.f, 0x48e6f2f8, 1.0f);
-        const ARGB icon_col = (hover || pressed) ? theme::white : 0xb8dce8ee;
+        if (focus) theme::box(g, 3.f, 3.f, w - 6.f, h - 6.f, 9.f, 0x70f5c982, 1.0f);
+        const ARGB icon_col = (hover || pressed) ? theme::white : 0xb8d4e2ee;
         if (control == copy_id) copy_icon(g, feedback, icon_col);
         else eye(g, visible, icon_col);
         return;
     }
 
     if (control == server_select) {
-        const ARGB line_col = pressed ? 0x80e6f2f8 : hover ? 0x60e6f2f8 : focus ? 0x68e6f2f8 : 0x26e6f2f8;
+        const ARGB fill = pressed ? 0x820c2032 : hover ? 0x780d2234 : theme::field_fill;
+        const ARGB rim_col = (hover || pressed) ? 0x6cf5c982 : focus ? 0x80f5c982 : theme::field_rim;
         const ARGB lbl_col = (hover || pressed) ? theme::white : theme::muted;
-        Pen sep(line_col, 1.0f);
-        g.DrawLine(&sep, 0.f, 0.5f, w, 0.5f);
-        g.DrawLine(&sep, 0.f, h - 0.5f, w, h - 0.5f);
+        theme::box(g, 0.f, 0.f, w, h, 14.f, fill);
+        theme::box(g, 0.5f, 0.5f, w - 1.f, h - 1.f, 13.5f, rim_col, 1.0f);
         Pen sicon(lbl_col, 1.4f);
         for (int row_y : {16, 24}) {
-            theme::box(g, 2.f, float(row_y), 16.f, 6.f, 1.5f, lbl_col, 1.4f);
-            g.DrawLine(&sicon, 5, row_y + 3, 7, row_y + 3);
+            theme::box(g, 14.f, float(row_y), 16.f, 6.f, 1.5f, lbl_col, 1.4f);
+            g.DrawLine(&sicon, 17, row_y + 3, 19, row_y + 3);
         }
-        theme::label(g, L"当前服务器", 26.f, 0.f, 96.f, h, 13.f, lbl_col);
-        theme::label(g, server_short(view), 122.f, 0.f, w - 144.f, h, 13.f, theme::white, true);
+        theme::label(g, L"当前服务器", 38.f, 0.f, 88.f, h, 13.f, lbl_col);
+        theme::label(g, server_short(view), 128.f, 0.f, w - 156.f, h, 13.f, theme::white, true);
         Pen chev(theme::white, 1.6f);
         chev.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-        const float cx = w - 16.f, cy = h / 2.f - 2.f;
+        const float cx = w - 22.f, cy = h / 2.f - 2.f;
         g.DrawLine(&chev, cx, cy, cx + 4.f, cy + 4.f);
         g.DrawLine(&chev, cx + 4.f, cy + 4.f, cx + 8.f, cy);
         return;
@@ -256,7 +257,7 @@ void Panel::button(Graphics& g, Control control, bool hover, bool pressed, bool 
         if (const auto* text = caption(control)) {
             const ARGB color = feedback == Feedback::trust_cleared ? theme::accent
                              : feedback == Feedback::trust_failed ? theme::coral
-                             : (hover || pressed || focus) ? theme::white : theme::label_mint;
+                             : (hover || pressed || focus) ? theme::white : theme::label_mist;
             theme::label(g, text, 24.f, 0.f, w - 26.f, h, 12.f, color);
             if (hover || pressed || focus) {
                 Font face(L"Microsoft YaHei UI", 12.f, FontStyleRegular, UnitPixel);
@@ -281,24 +282,24 @@ void Panel::button(Graphics& g, Control control, bool hover, bool pressed, bool 
             theme::box(g, 0.5f, 0.5f, w - 1.f, h - 1.f, 13.f, focus ? 0xccffffff : theme::danger_rim, 1.0f);
             theme::label(g, text, 0.f, 0.f, w, h, 15.f, theme::white, true, StringAlignmentCenter);
         } else if (view.phase == Phase::idle || view.phase == Phase::request || view.phase == Phase::error) {
-            const ARGB t = pressed ? 0xffebd096 : hover ? 0xfffff6dc : theme::gold_top;
-            const ARGB b_col = pressed ? 0xffe0c080 : hover ? 0xfffce4b0 : theme::gold_bot;
+            const ARGB t = pressed ? 0xffe8c688 : hover ? 0xfffff0cd : theme::gold_top;
+            const ARGB b_col = pressed ? 0xffdba963 : hover ? 0xfff6cc8c : theme::gold_bot;
             theme::grad_box(g, 0, 0, w, h, 13.f, t, b_col, 1.0f, theme::gold_rim);
-            if (focus) theme::box(g, 3.f, 3.f, w - 6.f, h - 6.f, 10.f, 0x70183137, 1.0f);
+            if (focus) theme::box(g, 3.f, 3.f, w - 6.f, h - 6.f, 10.f, 0x70132330, 1.0f);
             theme::label(g, text, 0.f, 0.f, w, h, 15.f, theme::gold_ink, true,
                          StringAlignmentCenter, L"Microsoft YaHei UI", false);
         } else {
-            const ARGB t = pressed ? 0x260b2939 : hover ? 0x52defdf7 : 0x36eafff5;
-            const ARGB b_col = pressed ? 0x420b2939 : hover ? 0x5c115064 : 0x4c115064;
-            theme::grad_box(g, 0, 0, w, h, 13.f, t, b_col, 1.0f, focus ? 0xc0e8fff5 : 0x84f0fff3);
+            const ARGB t = pressed ? 0x4ae6eff7 : hover ? 0x36e6eff7 : 0x22e6eff7;
+            const ARGB b_col = pressed ? 0x560a1826 : hover ? 0x460f2538 : 0x540a1826;
+            theme::grad_box(g, 0, 0, w, h, 13.f, t, b_col, 1.0f, focus ? 0xb0f5c982 : 0x52e6eff7);
             theme::label(g, text, 0.f, 0.f, w, h, 15.f, theme::white, true, StringAlignmentCenter);
         }
         return;
     }
 
-    const ARGB fill = pressed ? 0x5ce2fff3 : hover ? 0x44defdf7 : 0x28e2fff3;
+    const ARGB fill = pressed ? 0x4ae6eff7 : hover ? 0x36e6eff7 : 0x22e6eff7;
     theme::box(g, 0, 0, w, h, 13.f, fill);
-    theme::box(g, 0.5f, 0.5f, w - 1.f, h - 1.f, 13.f, focus ? 0xb8e8fff5 : 0x5ae3fff4, 1.0f);
+    theme::box(g, 0.5f, 0.5f, w - 1.f, h - 1.f, 13.f, focus ? 0xb0f5c982 : 0x52e6eff7, 1.0f);
     theme::label(g, text, 0.f, 0.f, w, h, 15.f, theme::white, true, StringAlignmentCenter);
 }
 
@@ -318,12 +319,12 @@ void Panel::paint(Graphics& g) const {
         g.DrawLine(&sep, left + 14, password_y, edge - 14, password_y);
 
         theme::label(g, key1, float(left + 15), float(id_y + 10), float(form_width - 78), 18.f,
-                     12.f, theme::label_mint);
+                     12.f, theme::label_mist);
         theme::label(g, val1, float(left + 15), float(id_y + 29), float(form_width - 78), 34.f,
                      24.f, theme::white, true, StringAlignmentNear, L"Segoe UI");
 
         theme::label(g, key2, float(left + 15), float(password_y + 10), float(form_width - 78), 18.f,
-                     12.f, theme::label_mint);
+                     12.f, theme::label_mist);
         theme::label(g, val2, float(left + 15), float(password_y + 29), float(form_width - 78), 34.f,
                      24.f, theme::white, true, StringAlignmentNear, L"Segoe UI");
     };
@@ -332,27 +333,27 @@ void Panel::paint(Graphics& g) const {
         theme::box(g, float(left) + 0.5f, float(fields_y - 1.5f),
                    float(form_width) - 1.f, 73.f, 18.f, theme::field_rim, 1.0f);
         theme::label(g, key, float(left + 15), float(fields_y + 8), float(form_width - 30), 18.f,
-                     12.f, theme::label_mint);
+                     12.f, theme::label_mist);
         theme::label(g, val, float(left + 15), float(fields_y + 28), float(form_width - 30), 34.f,
                      24.f, theme::white, true, StringAlignmentNear, L"Segoe UI");
     };
 
     switch (view.phase) {
-    case Phase::waiting: pill(g, left, 86, L"已就绪", theme::mint, theme::mint_text, theme::mint_bg, theme::mint_rim); break;
-    case Phase::request: pill(g, left, 86, L"新请求", theme::amber, theme::amber_text, theme::amber_bg, theme::amber_rim); break;
+    case Phase::waiting: pill(g, left, 86, L"已就绪", theme::sky, theme::sky_text, theme::sky_bg, theme::sky_rim); break;
+    case Phase::request: pill(g, left, 86, L"新请求", theme::sun, theme::sun_text, theme::sun_bg, theme::sun_rim); break;
     case Phase::active: {
         const bool relay = view.route == L"中继";
         const bool p2p = view.route == L"P2P";
         std::wstring text = view.route.empty() ? L"已连接" : view.route;
         if (active_seconds >= 0) text += L" · " + format_elapsed(active_seconds);
         pill(g, left, 86, text,
-             relay ? theme::amber : (p2p ? 0xff67d4ff : theme::mint),
-             relay ? theme::amber_text : (p2p ? 0xffe0f2fe : theme::mint_text),
-             relay ? theme::amber_bg : (p2p ? 0x48082233 : theme::mint_bg),
-             relay ? theme::amber_rim : (p2p ? 0x487dd3fc : theme::mint_rim));
+             relay ? theme::terracotta : (p2p ? theme::azure : theme::sky),
+             relay ? theme::terracotta_text : (p2p ? theme::azure_text : theme::sky_text),
+             relay ? theme::terracotta_bg : (p2p ? theme::azure_bg : theme::sky_bg),
+             relay ? theme::terracotta_rim : (p2p ? theme::azure_rim : theme::sky_rim));
         break;
     }
-    case Phase::starting: pill(g, left, 86, L"连接中", theme::mint, theme::mint_text, theme::mint_bg, theme::mint_rim); break;
+    case Phase::starting: pill(g, left, 86, L"连接中", theme::sky, theme::sky_text, theme::sky_bg, theme::sky_rim); break;
     case Phase::stopping: pill(g, left, 86, L"断开中", theme::idle_dot, theme::idle_text, theme::idle_bg, theme::idle_rim); break;
     case Phase::error: pill(g, left, 86, L"连接失败", theme::coral, theme::coral_text, theme::coral_bg, theme::coral_rim); break;
     case Phase::idle:
@@ -379,16 +380,16 @@ void Panel::paint(Graphics& g) const {
         single_field(L"已连接的设备", grouped(view.remote));
         const auto delay = view.rtt < 0 ? L"—" : std::to_wstring(view.rtt) + L" ms";
         const auto rate = view.fps < 1 ? L"—" : std::to_wstring(view.fps) + L" FPS";
-        const ARGB route_color = view.route == L"中继" ? theme::amber
-                               : view.route == L"P2P" ? 0xff67d4ff
-                               : (view.route == L"局域网" || view.route == L"直连") ? theme::mint
+        const ARGB route_color = view.route == L"中继" ? theme::terracotta
+                               : view.route == L"P2P" ? theme::azure
+                               : (view.route == L"局域网" || view.route == L"直连") ? theme::sky
                                : theme::white;
         const ARGB delay_color = view.rtt < 0 ? theme::white
-                               : (view.rtt < 30 ? theme::mint : (view.rtt < 80 ? theme::amber : theme::coral));
+                               : (view.rtt < 30 ? theme::sky : (view.rtt < 80 ? theme::sun : theme::coral));
         auto stat = [&](int x, const wchar_t* name, const std::wstring& value, ARGB value_color) {
             theme::box(g, float(x), 268.f, 104.f, 70.f, 12.f, theme::stat_fill);
             theme::box(g, float(x) + 0.5f, 268.5f, 103.f, 69.f, 12.f, theme::stat_rim, 1.0f);
-            theme::label(g, name, float(x + 10), 276.f, 84.f, 18.f, 12.f, theme::label_mint);
+            theme::label(g, name, float(x + 10), 276.f, 84.f, 18.f, 12.f, theme::label_mist);
             theme::label(g, value, float(x + 10), 296.f, 84.f, 32.f, 16.f, value_color, true);
         };
         stat(left, L"连接方式", view.route.empty() ? L"—" : view.route, route_color);

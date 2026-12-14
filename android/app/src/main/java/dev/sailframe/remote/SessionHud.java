@@ -25,7 +25,7 @@ final class SessionHud extends LinearLayout {
         this.ui = ui;
         this.slop = ViewConfiguration.get(ui.context).getScaledTouchSlop();
         setGravity(Gravity.CENTER_VERTICAL);
-        setBackground(ui.tile(0xcc181818, 18, 0x38ffffff));
+        setBackground(ui.tile(0xd40c1b29, 18, 0x40e6eff7));
         setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5));
         setElevation(ui.dp(2));
         setPointerIcon(PointerIcon.getSystemIcon(ui.context, PointerIcon.TYPE_ARROW));
@@ -44,9 +44,9 @@ final class SessionHud extends LinearLayout {
 
     void update(String route, int presentedFps, int latencyMs, long inboundVideoBps) {
         GradientDrawable dotBg = (GradientDrawable) dot.getBackground();
-        if ("局域网".equals(route) || "直连".equals(route)) dotBg.setColor(GREEN);
-        else if ("P2P".equals(route)) dotBg.setColor(CYAN);
-        else if ("中继".equals(route)) dotBg.setColor(AMBER);
+        if ("局域网".equals(route) || "直连".equals(route)) dotBg.setColor(SKY);
+        else if ("P2P".equals(route)) dotBg.setColor(AZURE);
+        else if ("中继".equals(route)) dotBg.setColor(TERRACOTTA);
         else dotBg.setColor(0x99ffffff);
 
         StringJoiner parts = new StringJoiner(" · ");

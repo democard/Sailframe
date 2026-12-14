@@ -13,6 +13,7 @@ import android.widget.*;
 /** Full-bleed Harbor scene: static JPEG fallback underneath seamless muted H.264 loop video + coastal vignette. */
 final class Harbor extends FrameLayout {
     private final TextureView video;
+    private final View rightTint;
     private SurfaceTexture surfaceTexture;
     private Surface surface;
     private MediaPlayer player;
@@ -58,8 +59,21 @@ final class Harbor extends FrameLayout {
         View tint = new View(context);
         tint.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0x5c002630, 0x00002630, 0x00002630, 0x62001b2b}));
+                new int[] {0x50091826, 0x00091826, 0x0007131e, 0x6607131e}));
         addView(tint, MATCH_PARENT, MATCH_PARENT);
+
+        rightTint = new View(context);
+        rightTint.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] {0x0007131e, 0x0007131e, 0x3607131e}));
+        rightTint.setVisibility(GONE);
+        addView(rightTint, MATCH_PARENT, MATCH_PARENT);
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+        rightTint.setVisibility(w > h ? VISIBLE : GONE);
     }
 
     void startVideo() {

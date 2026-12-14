@@ -18,9 +18,9 @@ final class SavedComputer extends LinearLayout {
 
         card = ui.row();
         card.setPadding(ui.dp(20), ui.dp(21), ui.dp(18), ui.dp(21));
-        ui.tapDrawable(card, null, ui.tile(0x66051e2e, 18, 0x38ddfff1), 18, 0x28ffffff, connect);
+        ui.tapDrawable(card, null, ui.tile(0x6c0a1928, 18, 0x40e8dfd2), 18, 0x28ffffff, connect);
         ImageView computer = ui.mark(R.drawable.ic_monitor, WHITE, 13);
-        computer.setBackground(ui.tile(0x22eefff4, 15, 0x32effff3));
+        computer.setBackground(ui.tile(0x24f6e6ce, 15, 0x3cf6e6ce));
         ui.add(card, computer, 56, 56, 0);
         ui.add(card, new Space(ui.context), 16, 1, 0);
 

@@ -6,7 +6,7 @@
 namespace sailframe::ui {
 // Layout in 96-DPI units: full-bleed Harbor scene with right floating glass card.
 constexpr int width = 920, height = 560;
-constexpr int card_x = 492, card_y = 54, card_w = 388, card_h = 452;
+constexpr int card_x = 498, card_y = 48, card_w = 384, card_h = 464;
 constexpr int left = card_x + 30, form_width = card_w - 60;
 
 enum Control { copy_id = 1, reveal, primary, decline, clear_trust, server_select };

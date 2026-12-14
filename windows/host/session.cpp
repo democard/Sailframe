@@ -1,5 +1,6 @@
 #include "session.h"
 #include "identity.h"
+#include "privacy_screen.h"
 #include "protocol.h"
 #include "server.h"
 #include "streams.h"
@@ -9,6 +10,7 @@
 #include "input/desktop_input.h"
 #include "media/screen.h"
 #include <algorithm>
+#include <atomic>
 #include <objbase.h>
 #include <cstring>
 #include <memory>
@@ -46,6 +48,8 @@ class Call {
     Clock::time_point deadline_ = Clock::now() + 25s;
     MiniRtcParams params_{};
     MiniRtcPeerPtr* peer_ = nullptr;
+    std::atomic_bool privacy_escaped_{false};
+    std::unique_ptr<PrivacyScreen> privacy_;
     std::unique_ptr<Screen> screen_;
     std::unique_ptr<DesktopInput> input_;
     std::unique_ptr<Pointer> pointer_;
@@ -57,7 +61,8 @@ public:
           store_(app_directory(), profile_.endpoint),
           devices_(app_directory(), profile_.endpoint) {}
     ~Call() {
-        // Stop producing frames and release held input before destroying RTC.
+        // Restore physical display, stop frames, and release input before tearing down RTC.
+        privacy_.reset();
         input_.reset();
         screen_.reset();
         if (peer_) {
@@ -88,6 +93,9 @@ public:
             if (now >= diagnostics_due) {
                 diagnostics_.write_second();
                 diagnostics_due = now + 50ms;
+            }
+            if (privacy_escaped_.exchange(false) && view_.phase == Phase::active && !room_.stopped()) {
+                control(privacy_screen_state(false, true));
             }
             if (input_ && now >= refresh) {
                 input_->refresh();
@@ -300,6 +308,7 @@ private:
             diagnostics_.capture(sample);
         };
         try {
+            privacy_ = std::make_unique<PrivacyScreen>([this] { privacy_escaped_.store(true); });
             screen_ = std::make_unique<Screen>(view_.fps, submit, failed, report);
             auto bounds = screen_->bounds();
             input_ = std::make_unique<DesktopInput>(bounds);
@@ -317,6 +326,11 @@ private:
             if (e.channel == "mouse" && data.contains("type") && data.at("type") == 0)
                 pointer_->remote_motion();
             input_->receive(e.channel, data);
+            return;
+        }
+        if (auto requested = read_privacy_screen(data)) {
+            const bool accepted = privacy_ && privacy_->set_enabled(*requested);
+            control(privacy_screen_state(privacy_ && privacy_->active(), accepted));
             return;
         }
         auto settings = read_settings(data);

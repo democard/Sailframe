@@ -45,10 +45,10 @@ final class Home extends FrameLayout {
         this.app = app;
         ui = app.ui;
         prefs = app.prefs;
-        setBackgroundColor(0xff082c35);
+        setBackgroundColor(0xff0a1926);
         setFocusableInTouchMode(true);
         remember = new CheckBox(app);
-        remember.setButtonTintList(android.content.res.ColorStateList.valueOf(GREEN));
+        remember.setButtonTintList(android.content.res.ColorStateList.valueOf(SUN_GOLD));
         harbor = new Harbor(app);
         center = new FrameLayout(app);
         server = ui.row();
@@ -65,7 +65,7 @@ final class Home extends FrameLayout {
         savedComputer = new SavedComputer(ui, this::submit, this::switchComputer);
         endpoint = ui.text("", 14, NOTE, false);
         recentBar = ui.row();
-        recent = ui.text("", 13, GREEN, false);
+        recent = ui.text("", 13, SUN_GOLD, false);
         deviceId = ui.edit("输入 9 位设备 ID", InputType.TYPE_CLASS_NUMBER, 9, 17);
         password = ui.edit("输入电脑端密码",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 256, 17);
@@ -107,10 +107,10 @@ final class Home extends FrameLayout {
     private void buildHeader() {
         LinearLayout title = ui.row();
         ui.grow(title, ui.text("连接电脑", 30, INK, true), WRAP_CONTENT);
-        ImageView gear = ui.icon(R.drawable.ic_tune, "连接设置", WHITE, 0x22eefff4, app::settings);
+        ImageView gear = ui.icon(R.drawable.ic_tune, "连接设置", WHITE, 0x26e6eff7, app::settings);
         gear.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x28ffffff),
-                ui.tile(0x22eefff4, 12, 0x38effff3), ui.tile(0xffffffff, 12, 0)));
+                ui.tile(0x26e6eff7, 12, 0x40e6eff7), ui.tile(0xffffffff, 12, 0)));
         ui.add(title, gear, 44, 44, 6);
         ui.add(form, title, MATCH_PARENT, WRAP_CONTENT, 0);
 
@@ -118,19 +118,9 @@ final class Home extends FrameLayout {
         ui.grow(server, endpoint, WRAP_CONTENT);
         ((LinearLayout.LayoutParams) endpoint.getLayoutParams()).leftMargin = ui.dp(8);
         ui.add(server, ui.mark(R.drawable.ic_next, MUTED, 0), 14, 14, 6);
-        var topLine = new android.graphics.drawable.GradientDrawable();
-        topLine.setColor(LINE);
-        var botLine = new android.graphics.drawable.GradientDrawable();
-        botLine.setColor(LINE);
-        var hair = new android.graphics.drawable.LayerDrawable(
-                new android.graphics.drawable.Drawable[] {topLine, botLine});
-        hair.setLayerHeight(0, ui.dp(1));
-        hair.setLayerGravity(0, Gravity.TOP);
-        hair.setLayerHeight(1, ui.dp(1));
-        hair.setLayerGravity(1, Gravity.BOTTOM);
-        ui.tapDrawable(server, "服务器设置", hair, 0, 0x20ffffff, app::server);
-        server.setPadding(ui.dp(2), 0, ui.dp(2), 0);
-        ui.add(form, server, MATCH_PARENT, 46, 14);
+        ui.tapDrawable(server, "服务器设置", ui.tile(0x52091724, 14, 0x2ce6eff7), 14, 0x22ffffff, app::server);
+        server.setPadding(ui.dp(14), 0, ui.dp(14), 0);
+        ui.add(form, server, MATCH_PARENT, 48, 14);
 
         ui.add(routeRow, ui.mark(R.drawable.ic_network, NOTE, 0), 17, 17, 0);
         TextView routeLabel = ui.text("连接方式", 14, NOTE, false);
@@ -138,7 +128,7 @@ final class Home extends FrameLayout {
         ((LinearLayout.LayoutParams) routeLabel.getLayoutParams()).leftMargin = ui.dp(8);
 
         LinearLayout segment = ui.row();
-        segment.setBackground(ui.tile(WASH, 11, 0x3ce1fff1));
+        segment.setBackground(ui.tile(WASH, 12, 0x32e6eff7));
         int pad = ui.dp(3);
         segment.setPadding(pad, pad, pad, pad);
         routeAuto.setGravity(Gravity.CENTER);
@@ -171,21 +161,21 @@ final class Home extends FrameLayout {
         routeAuto.setTextColor(auto ? WHITE : NOTE);
         routeAuto.setTypeface(Typeface.create("sans-serif", auto ? Typeface.BOLD : Typeface.NORMAL));
         ui.tapDrawable(routeAuto, "自动优先直连",
-                ui.tile(auto ? 0x2ee2eef4 : 0, 8, auto ? 0x78e2eef4 : 0), 8,
+                ui.tile(auto ? 0x2ef5f8fc : 0, 8, auto ? 0x78e6eff7 : 0), 8,
                 auto ? 0x28ffffff : 0x20ffffff, () -> selectRoute(RouteMode.AUTO));
 
         boolean direct = mode == RouteMode.DIRECT;
-        routeDirect.setTextColor(direct ? GREEN : NOTE);
+        routeDirect.setTextColor(direct ? SKY : NOTE);
         routeDirect.setTypeface(Typeface.create("sans-serif", direct ? Typeface.BOLD : Typeface.NORMAL));
         ui.tapDrawable(routeDirect, "仅直连",
-                ui.tile(direct ? 0x305fd1a5 : 0, 8, direct ? 0x885fd1a5 : 0), 8,
+                ui.tile(direct ? 0x3256ccf2 : 0, 8, direct ? 0x8856ccf2 : 0), 8,
                 direct ? 0x28ffffff : 0x20ffffff, () -> selectRoute(RouteMode.DIRECT));
 
         boolean relay = mode == RouteMode.RELAY;
-        routeRelay.setTextColor(relay ? AMBER : NOTE);
+        routeRelay.setTextColor(relay ? TERRACOTTA : NOTE);
         routeRelay.setTypeface(Typeface.create("sans-serif", relay ? Typeface.BOLD : Typeface.NORMAL));
         ui.tapDrawable(routeRelay, "强制中继",
-                ui.tile(relay ? 0x36f6d99a : 0, 8, relay ? 0x88f6d99a : 0), 8,
+                ui.tile(relay ? 0x36f28b66 : 0, 8, relay ? 0x8cf28b66 : 0), 8,
                 relay ? 0x28ffffff : 0x20ffffff, () -> selectRoute(RouteMode.RELAY));
     }
 

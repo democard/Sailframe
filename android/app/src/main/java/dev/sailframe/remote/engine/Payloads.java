@@ -76,6 +76,11 @@ final class Payloads {
         return encode(13, "text", () -> text);
     }
 
+    static byte[] privacyScreen(boolean enabled) {
+        return ("{\"type\":\"privacy_screen\",\"enabled\":" + enabled + "}")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
     private interface Body {
         Object value() throws JSONException;
     }

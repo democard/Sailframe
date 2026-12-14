@@ -7,53 +7,63 @@
 #include <string>
 
 namespace sailframe::ui::theme {
-constexpr Gdiplus::ARGB white = 0xfff8fbfc;
-constexpr Gdiplus::ARGB muted = 0xffbed2dc;
-constexpr Gdiplus::ARGB label_mint = 0xffc9dde6;
-constexpr Gdiplus::ARGB shadow_ink = 0xb8001019;
+constexpr Gdiplus::ARGB white = 0xfffafbfd;
+constexpr Gdiplus::ARGB muted = 0xffbfd0df;
+constexpr Gdiplus::ARGB label_mist = 0xffc8d7e4;
+constexpr Gdiplus::ARGB shadow_ink = 0xb805101a;
 
-constexpr Gdiplus::ARGB accent = 0xfff6d99a;
+constexpr Gdiplus::ARGB accent = 0xfff5c982;
 
-constexpr Gdiplus::ARGB mint = 0xff5fd1a5;
-constexpr Gdiplus::ARGB mint_bg = 0x4809202d;
-constexpr Gdiplus::ARGB mint_rim = 0x36e6f2f8;
-constexpr Gdiplus::ARGB mint_text = 0xffeef6f9;
+constexpr Gdiplus::ARGB sky = 0xff56ccf2;
+constexpr Gdiplus::ARGB sky_bg = 0x4c0d263b;
+constexpr Gdiplus::ARGB sky_rim = 0x5c7bd8f8;
+constexpr Gdiplus::ARGB sky_text = 0xffe8f7ff;
 
-constexpr Gdiplus::ARGB amber = 0xfffcd34d;
-constexpr Gdiplus::ARGB amber_bg = 0x52291c08;
-constexpr Gdiplus::ARGB amber_rim = 0x55fde68a;
-constexpr Gdiplus::ARGB amber_text = 0xfffef3c7;
+constexpr Gdiplus::ARGB azure = 0xff7aa7ff;
+constexpr Gdiplus::ARGB azure_bg = 0x4c14203c;
+constexpr Gdiplus::ARGB azure_rim = 0x5c9abaff;
+constexpr Gdiplus::ARGB azure_text = 0xffeaf0ff;
 
-constexpr Gdiplus::ARGB coral = 0xfffca5a5;
-constexpr Gdiplus::ARGB coral_bg = 0x583b1212;
+constexpr Gdiplus::ARGB sun = 0xfff5c982;
+constexpr Gdiplus::ARGB sun_bg = 0x522a1e0c;
+constexpr Gdiplus::ARGB sun_rim = 0x5cf7d9a4;
+constexpr Gdiplus::ARGB sun_text = 0xfffff4dc;
+
+constexpr Gdiplus::ARGB terracotta = 0xfff28b66;
+constexpr Gdiplus::ARGB terracotta_bg = 0x54331810;
+constexpr Gdiplus::ARGB terracotta_rim = 0x60f8b195;
+constexpr Gdiplus::ARGB terracotta_text = 0xffffebe3;
+
+constexpr Gdiplus::ARGB coral = 0xfff48a8a;
+constexpr Gdiplus::ARGB coral_bg = 0x583a1418;
 constexpr Gdiplus::ARGB coral_rim = 0x58fecaca;
 constexpr Gdiplus::ARGB coral_text = 0xfffee2e2;
 
-constexpr Gdiplus::ARGB idle_dot = 0xffccd9d8;
-constexpr Gdiplus::ARGB idle_bg = 0x42072b39;
-constexpr Gdiplus::ARGB idle_rim = 0x2ceefdf0;
-constexpr Gdiplus::ARGB idle_text = 0xffe2e9e8;
+constexpr Gdiplus::ARGB idle_dot = 0xffc4d2de;
+constexpr Gdiplus::ARGB idle_bg = 0x440b1d2c;
+constexpr Gdiplus::ARGB idle_rim = 0x30e6eff7;
+constexpr Gdiplus::ARGB idle_text = 0xffe2ebf2;
 
-constexpr Gdiplus::ARGB gold_top = 0xfffff0cd;
-constexpr Gdiplus::ARGB gold_bot = 0xfff6dca6;
-constexpr Gdiplus::ARGB gold_rim = 0xfffff3d9;
-constexpr Gdiplus::ARGB gold_ink = 0xff183137;
+constexpr Gdiplus::ARGB gold_top = 0xfffce6b8;
+constexpr Gdiplus::ARGB gold_bot = 0xfff0be78;
+constexpr Gdiplus::ARGB gold_rim = 0xfffff3d6;
+constexpr Gdiplus::ARGB gold_ink = 0xff132330;
 
-constexpr Gdiplus::ARGB field_fill = 0x62081c29;
-constexpr Gdiplus::ARGB field_rim = 0x2ae6f2f8;
-constexpr Gdiplus::ARGB field_sep = 0x22e6f2f8;
+constexpr Gdiplus::ARGB field_fill = 0x620a1826;
+constexpr Gdiplus::ARGB field_rim = 0x2ee6eff7;
+constexpr Gdiplus::ARGB field_sep = 0x22e6eff7;
 
-constexpr Gdiplus::ARGB stat_fill = 0x82091e2c;
-constexpr Gdiplus::ARGB stat_rim = 0x2ae6f2f8;
+constexpr Gdiplus::ARGB stat_fill = 0x760a1826;
+constexpr Gdiplus::ARGB stat_rim = 0x2ee6eff7;
 
-constexpr Gdiplus::ARGB popup_top = 0xff112838;
-constexpr Gdiplus::ARGB popup_bot = 0xff091924;
-constexpr Gdiplus::ARGB popup_rim = 0x52e2eef4;
+constexpr Gdiplus::ARGB popup_top = 0xff122234;
+constexpr Gdiplus::ARGB popup_bot = 0xff0a1522;
+constexpr Gdiplus::ARGB popup_rim = 0x54dfecf7;
 
-constexpr Gdiplus::ARGB danger_fill = 0x88914837;
-constexpr Gdiplus::ARGB danger_hover = 0xaaa84a3c;
-constexpr Gdiplus::ARGB danger_press = 0xc07d2c22;
-constexpr Gdiplus::ARGB danger_rim = 0x8cffdbc4;
+constexpr Gdiplus::ARGB danger_fill = 0x908f3d3b;
+constexpr Gdiplus::ARGB danger_hover = 0xb0a94743;
+constexpr Gdiplus::ARGB danger_press = 0xc87d2e2c;
+constexpr Gdiplus::ARGB danger_rim = 0x8cffd6cc;
 
 inline void add_rounded(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float radius) {
     float d = 2.f * radius;
@@ -113,7 +123,7 @@ inline void label(Gdiplus::Graphics& g, const std::wstring& value, float x, floa
 }
 
 inline void shield_icon(Gdiplus::Graphics& g, int x, int y) {
-    Gdiplus::Pen pen(label_mint, 1.4f);
+    Gdiplus::Pen pen(label_mist, 1.4f);
     pen.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
     pen.SetLineJoin(Gdiplus::LineJoinRound);
     Gdiplus::PointF pts[] = {

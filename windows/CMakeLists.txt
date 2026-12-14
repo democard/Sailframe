@@ -47,10 +47,10 @@ add_subdirectory(media)
 add_subdirectory(cursor)
 add_subdirectory(ui)
 
-add_library(sailframe_host STATIC host/identity.cpp host/room.cpp host/protocol.cpp host/trust.cpp
-                                 host/diagnostics.cpp)
+add_library(sailframe_host STATIC host/identity.cpp host/privacy_screen.cpp host/room.cpp
+                                 host/protocol.cpp host/trust.cpp host/diagnostics.cpp)
 target_include_directories(sailframe_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(sailframe_host PUBLIC sailframe_json sailframe_rtc crypt32 bcrypt shell32 ole32)
+target_link_libraries(sailframe_host PUBLIC sailframe_json sailframe_rtc crypt32 bcrypt shell32 ole32 user32 gdi32)
 add_executable(Sailframe WIN32 host/main.cpp host/session.cpp)
 target_link_libraries(Sailframe PRIVATE sailframe_host sailframe_ui sailframe_media sailframe_input sailframe_cursor)
 

@@ -50,6 +50,8 @@ public final class Link implements AutoCloseable {
         default void videoApplied(int quality, int fps, boolean accepted) {}
         default void platform(String hostPlatform) {}
         default void textSupported(boolean supported) {}
+        default void privacyScreenSupported(boolean supported) {}
+        default void privacyScreenChanged(boolean enabled, boolean accepted) {}
     }
 
     // Peer construction, key storage, input and teardown have one owner, even
@@ -68,9 +70,11 @@ public final class Link implements AutoCloseable {
     private final AtomicBoolean started = new AtomicBoolean(), closed = new AtomicBoolean();
 
     private static final long MOVE_MIN_INTERVAL_MS = 8;
+    private static final long AUTO_DIRECT_TIMEOUT_MS = 4500;
 
     private volatile String sealedAccess = "";
     private volatile int lastPresentedFps;
+    private volatile int activeEpoch;
 
     private final Object vsyncLock = new Object();
     private long vsyncHandle;
@@ -79,20 +83,23 @@ public final class Link implements AutoCloseable {
     private long handle;
     private int displayHz;
     private LocalIdentity vault;
+    private String signalHost, cachedIdentity, cachedRoots;
+    private int signalPort;
+    private boolean autoRelayFallback;
     private String localId, target, devicePublicKey;
     private byte[] secret;
     private boolean usingSavedAccess;
     private boolean registered, controllerStarted, unresponsive, transportUp, encrypted, connected;
     private Surface output;
     private int generation;
-    private boolean presented, windows, canText, canChangeVideo, highRate, exactCapture;
+    private boolean presented, windows, canText, canChangeVideo, highRate, exactCapture, canPrivacyScreen;
     private JSONObject earlyInfo;
     private CursorState lastCursor;
     private int quality, fps, preference = VideoPreference.DEFAULT, requestedCapture, rtt = -1;
     private int routeMode = RouteMode.AUTO;
     private long request, sampleStart;
     private String path = "", codec = "";
-    private ScheduledFuture<?> deadline, approvalDeadline, refresh, ticker, videoDeadline;
+    private ScheduledFuture<?> deadline, approvalDeadline, directFallbackDeadline, refresh, ticker, videoDeadline;
     private final BitSet keys = new BitSet(256), buttons = new BitSet(3);
     private float x, y;
     private boolean canTouch, touching;
@@ -172,16 +179,12 @@ public final class Link implements AutoCloseable {
                         : SignalTrust.export(context, profile);
                 if (closed.get()) return;
                 if (!prepareLogin(login, host, port)) return;
-                handle = nOpen(host, port, identity, roots, target, quality,
-                        FrameLimit.request(fps), this.routeMode);
-                if (handle == 0) {
-                    fail("连接引擎初始化失败，请检查服务器地址");
-                    return;
-                }
-                synchronized (vsyncLock) { vsyncHandle = handle; }
-                if (displayHz > 0) nDisplayHz(handle, displayHz);
-                if (output != null) attach();
-                deadline = later(40000, () -> fail("连接超时，请确认电脑在线并检查服务器设置"));
+                signalHost = host;
+                signalPort = port;
+                cachedIdentity = identity;
+                cachedRoots = roots;
+                autoRelayFallback = false;
+                openEngine(this.routeMode == RouteMode.AUTO ? RouteMode.DIRECT : this.routeMode);
             } catch (SignalTrust.MissingAnchor error) {
                 fail((profile == null ? "平板未安装匹配的服务器根证书"
                         : "平板未安装与“" + profile.name + "”服务器指纹匹配的根证书") + "，请核对后再连接");
@@ -191,6 +194,23 @@ public final class Link implements AutoCloseable {
                 fail("无法读取本机安全存储或系统证书");
             }
         });
+    }
+
+    private void openEngine(int nativeRouteMode) {
+        if (closed.get() || signalHost == null || cachedIdentity == null || cachedRoots == null) return;
+        activeEpoch++;
+        handle = nOpen(signalHost, signalPort, cachedIdentity, cachedRoots, target, quality,
+                FrameLimit.request(fps), nativeRouteMode);
+        if (handle == 0) {
+            fail("连接引擎初始化失败，请检查服务器地址");
+            return;
+        }
+        synchronized (vsyncLock) { vsyncHandle = handle; }
+        if (displayHz > 0) nDisplayHz(handle, displayHz);
+        if (output != null) attach();
+        cancel(deadline);
+        deadline = later(autoRelayFallback ? 25000 : 40000,
+                () -> fail("连接超时，请确认电脑在线并检查服务器设置"));
     }
 
     private boolean prepareLogin(Login login, String host, int port) {
@@ -437,6 +457,14 @@ public final class Link implements AutoCloseable {
         });
     }
 
+    public void privacyScreen(boolean enabled) {
+        execute(() -> {
+            if (connected && canPrivacyScreen && handle != 0) {
+                send(SYSTEM, Payloads.privacyScreen(enabled));
+            }
+        });
+    }
+
     private boolean canInput() {
         return connected && windows && presented;
     }
@@ -521,7 +549,9 @@ public final class Link implements AutoCloseable {
     // its callback stack, especially when handling a close or rejected join.
     @SuppressWarnings("unused")
     private void onNative(int kind, int a, int b, int c, byte[] data) {
+        final int epoch = activeEpoch;
         execute(() -> {
+            if (epoch != activeEpoch || handle == 0) return;
             switch (kind) {
                 case REGISTRATION -> register(data);
                 case SIGNAL -> signal(a, b != 0);
@@ -572,6 +602,7 @@ public final class Link implements AutoCloseable {
         if (at >= 0) {
             try {
                 vault.save(identity);
+                cachedIdentity = identity;
             } catch (Exception error) {
                 fail("无法安全保存本机身份");
                 return;
@@ -606,23 +637,73 @@ public final class Link implements AutoCloseable {
         // login notification after the single user-authorized attempt.
         if (!controllerStarted || secret == null || closed.get()) return;
         stage("正在等待电脑验证");
-        try {
-            if (!nJoin(handle, secret)) fail("无法发起远程连接");
-        } finally {
+        boolean keepSecretForAutoFallback = routeMode == RouteMode.AUTO && !autoRelayFallback;
+        boolean ok = nJoin(handle, secret);
+        if (!ok) {
+            forgetPassword();
+            fail("无法发起远程连接");
+            return;
+        }
+        if (keepSecretForAutoFallback) {
+            cancel(directFallbackDeadline);
+            directFallbackDeadline = later(AUTO_DIRECT_TIMEOUT_MS, this::fallbackToRelay);
+        } else {
             forgetPassword();
         }
+    }
+
+    private void fallbackToRelay() {
+        if (closed.get() || transportUp || autoRelayFallback ||
+                routeMode != RouteMode.AUTO || secret == null) {
+            return;
+        }
+        autoRelayFallback = true;
+        cancel(directFallbackDeadline);
+        directFallbackDeadline = null;
+        cancel(deadline);
+        deadline = null;
+        cancel(refresh);
+        refresh = null;
+        activeEpoch++;
+        long old = handle;
+        handle = 0;
+        synchronized (vsyncLock) { vsyncHandle = 0; }
+        if (old != 0) {
+            releaseInput();
+            nWindow(old, null, ++generation);
+            nClose(old);
+        }
+        registered = false;
+        controllerStarted = false;
+        unresponsive = false;
+        encrypted = false;
+        localId = null;
+        path = "";
+        stage("直连未通，正在切换中继");
+        deadline = later(350, () -> {
+            if (!closed.get() && !transportUp) openEngine(RouteMode.RELAY);
+        });
     }
 
     private void connection(int status) {
         if (status == 1) {
             if (transportUp) return;
             transportUp = true;
+            cancel(directFallbackDeadline);
+            directFallbackDeadline = null;
+            forgetPassword();
             cancel(deadline);
             deadline = later(8000, () -> fail("无法确认加密通道，请检查电脑端版本"));
             ready();
         } else if (status == 0 || status == 2) {
             if (!transportUp) stage("正在建立加密连接");
         } else {
+            if (status == 4 && routeMode == RouteMode.AUTO && !autoRelayFallback && !transportUp) {
+                fallbackToRelay();
+                return;
+            }
+            cancel(directFallbackDeadline);
+            directFallbackDeadline = null;
             if (status == 6 && usingSavedAccess) uiRejectedAccess();
             fail(switch (status) {
                 case 3 -> "远程连接已断开";
@@ -718,6 +799,12 @@ public final class Link implements AutoCloseable {
             answerDeviceTrustChallenge(event);
             return;
         }
+        if ("privacy_screen_state".equals(type)) {
+            boolean enabled = event.optBoolean("enabled");
+            boolean accepted = event.optBoolean("accepted", true);
+            ui(() -> listener.privacyScreenChanged(enabled, accepted));
+            return;
+        }
         switch (event.optInt("type", -1)) {
             case 3 -> {
                 JSONObject info = event.getJSONObject("host_info");
@@ -800,6 +887,11 @@ public final class Link implements AutoCloseable {
             exactCapture = capture;
             ui(() -> listener.captureFpsSupported(capture));
         }
+        boolean privacy = info.optBoolean("supports_privacy_screen");
+        if (canPrivacyScreen != privacy) {
+            canPrivacyScreen = privacy;
+            ui(() -> listener.privacyScreenSupported(privacy));
+        }
         if (!windows) {
             windows = true;
             if (approvalDeadline != null) {
@@ -865,6 +957,7 @@ public final class Link implements AutoCloseable {
     }
 
     private void dispose() {
+        activeEpoch++;
         synchronized (moveLock) {
             cancel(pointerMoveTask);
             cancel(touchMoveTask);
@@ -879,8 +972,12 @@ public final class Link implements AutoCloseable {
         lastTouchMoveMs = 0;
         synchronized (vsyncLock) { vsyncHandle = 0; }
         forgetPassword();
+        cachedIdentity = null;
+        cachedRoots = null;
         cancel(deadline);
         cancel(approvalDeadline);
+        cancel(directFallbackDeadline);
+        directFallbackDeadline = null;
         cancel(ticker);
         cancel(refresh);
         cancel(videoDeadline);

@@ -13,15 +13,16 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 
 final class Ui {
-    static final int WHITE = 0xfff8fbfc, WASH = 0x52081c29, LINE = 0x2ce6f2f8,
-                     INK = 0xfff8fbfc, NOTE = 0xffbed2dc, MUTED = 0xff9fb6c2,
-                     GLASS_TOP = 0x5a0b2434, GLASS_BOT = 0x76071925, GLASS_RIM = 0x62e2eef4,
-                     DIALOG_TOP = 0xf2112838, DIALOG_BOT = 0xf0091924, DIALOG_RIM = 0x5ce2eef4,
-                     GOLD_TOP = 0xfffff0cd, GOLD_BOT = 0xfff6dca6, GOLD_RIM = 0xfffff3d9,
-                     GOLD_INK = 0xff183137,
+    static final int WHITE = 0xfffafbfd, WASH = 0x5c0a1826, LINE = 0x2ae6eff7,
+                     INK = 0xfffafbfd, NOTE = 0xffbfd0df, MUTED = 0xff9bb1c4,
+                     GLASS_TOP = 0x6c132638, GLASS_BOT = 0x860a1826, GLASS_RIM = 0x5ce8dfd2,
+                     DIALOG_TOP = 0xf4122234, DIALOG_BOT = 0xf20a1522, DIALOG_RIM = 0x54dfecf7,
+                     GOLD_TOP = 0xfffce6b8, GOLD_BOT = 0xfff0be78, GOLD_RIM = 0xfffff3d6,
+                     GOLD_INK = 0xff132330,
                      LIGHT_BG = 0xffffffff, LIGHT_WASH = 0xfff3f3f3, LIGHT_LINE = 0xffdedede,
                      LIGHT_INK = 0xff202020, LIGHT_NOTE = 0xff606060, LIGHT_MUTED = 0xff757575,
-                     GREEN = 0xff5fd1a5, CYAN = 0xff67d4ff, AMBER = 0xfff6d99a, RED = 0xfffca5a5;
+                     SKY = 0xff56ccf2, AZURE = 0xff7aa7ff, SUN_GOLD = 0xfff5c982,
+                     TERRACOTTA = 0xfff28b66, RED = 0xfff48a8a;
     final Activity context;
 
     Ui(Activity activity) {
@@ -109,7 +110,7 @@ final class Ui {
         v.setIncludeFontPadding(false);
         v.setGravity(Gravity.CENTER_VERTICAL);
         v.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
-        if (shadow) v.setShadowLayer(dp(3), 0, dp(1), 0xaa00141d);
+        if (shadow) v.setShadowLayer(dp(3), 0, dp(1), 0xb005101a);
         return v;
     }
 
@@ -185,11 +186,11 @@ final class Ui {
     LinearLayout field(EditText e, int glyph, View end) {
         LinearLayout f = row();
         f.setPadding(dp(16), 0, dp(end == null ? 16 : 5), 0);
-        f.setBackground(tile(WASH, 14, 0x3ce1fff1));
+        f.setBackground(tile(WASH, 14, 0x34e6eff7));
         e.setOnClickListener(v -> showKeyboard(e));
         f.setOnClickListener(v -> showKeyboard(e));
         e.setOnFocusChangeListener((v, focus) -> f.setBackground(
-                tile(focus ? 0x70051e2e : WASH, 14, focus ? 0xb8e8fff5 : 0x3ce1fff1)));
+                tile(focus ? 0x7e0d2133 : WASH, 14, focus ? 0xb8f5c982 : 0x34e6eff7)));
         if (glyph != 0) {
             add(f, mark(glyph, NOTE, 0), 21, 21, 0);
             add(f, new Space(context), 13, 1, 0);

@@ -1,4 +1,5 @@
 #include "host/identity.h"
+#include "host/privacy_screen.h"
 #include "host/protocol.h"
 #include "host/reconnect.h"
 #include "host/room.h"
@@ -341,6 +342,41 @@ void route_classification() {
     check(classify_direct_route("[fd7a:115c:a1e0::1]:5000", "[fd7a:115c:a1e0::2]:6000") == DirectRouteTier::WanP2p,
           "Tailscale ULA classifies as WAN P2P");
 }
+
+void privacy_screen_contract() {
+    const auto advertised = host_info({0, 0, 1920, 1080}, true);
+    check(advertised.at("host_info").value("supports_privacy_screen", false),
+          "host_info advertises privacy screen support");
+
+    check(read_privacy_screen(Packet{{"type", "privacy_screen"}, {"enabled", true}}) == std::optional<bool>(true),
+          "read_privacy_screen parses enable");
+    check(read_privacy_screen(Packet{{"type", "privacy_screen"}, {"enabled", false}}) == std::optional<bool>(false),
+          "read_privacy_screen parses disable");
+    check(!read_privacy_screen(Packet{{"type", "other"}, {"enabled", true}}).has_value(),
+          "read_privacy_screen rejects mismatched type");
+    check(!read_privacy_screen(Packet{{"type", "privacy_screen"}, {"enabled", "true"}}).has_value(),
+          "read_privacy_screen rejects non-boolean enabled");
+    check(!read_privacy_screen(Packet{{"type", "privacy_screen"}}).has_value(),
+          "read_privacy_screen rejects missing enabled");
+
+    const auto enabled_reply = privacy_screen_state(true, true);
+    check(enabled_reply.at("type") == "privacy_screen_state" &&
+              enabled_reply.at("enabled") == true &&
+              enabled_reply.at("accepted") == true,
+          "privacy_screen_state serializes enabled state");
+    const auto rejected_reply = privacy_screen_state(false, false);
+    check(rejected_reply.at("type") == "privacy_screen_state" &&
+              rejected_reply.at("enabled") == false &&
+              rejected_reply.at("accepted") == false,
+          "privacy_screen_state serializes rejected state");
+
+    PrivacyScreen curtain;
+    check(!curtain.active(), "privacy screen starts inactive");
+    check(curtain.set_enabled(true) && curtain.active(),
+          "privacy screen enables with WDA_EXCLUDEFROMCAPTURE");
+    check(curtain.set_enabled(false) && !curtain.active(),
+          "privacy screen disables cleanly");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -356,6 +392,7 @@ int main(int argc, char** argv) {
         consent();
         reconnect_policy();
         route_classification();
+        privacy_screen_contract();
         for (const auto& profile : builtin_server_profiles())
             check(configure_trust(profile), "invalid server CA policy");
         ServerProfile system_ca = make_server_profile(

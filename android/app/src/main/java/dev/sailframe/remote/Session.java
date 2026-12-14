@@ -3,7 +3,9 @@ package dev.sailframe.remote;
 import static android.view.ViewGroup.LayoutParams.*;
 import static dev.sailframe.remote.Ui.*;
 
+import android.content.res.ColorStateList;
 import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.util.Log;
@@ -31,8 +33,9 @@ final class Session extends FrameLayout
     final SessionOrb orb;
     private final SessionHud hud;
     private final LinearLayout cover;
+    private final ProgressBar progress;
     private final TextView message;
-    private boolean supportsTouch, supportsText, exactCapture;
+    private boolean supportsTouch, supportsText, exactCapture, supportsPrivacyScreen, privacyScreenEnabled;
     private int width, height;
     private int decoded = -1, latency = -1;
     private long inboundVideoBps = -1, inboundVideoPackets = -1;
@@ -67,6 +70,7 @@ final class Session extends FrameLayout
         orb = new SessionOrb(ui, this::openMenu);
         hud = new SessionHud(ui);
         cover = ui.column();
+        progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
         message = ui.text("准备连接", 19, LIGHT_BG, true, false);
         acquireWifiLock();
 
@@ -106,20 +110,22 @@ final class Session extends FrameLayout
 
     private void buildProgress() {
         cover.setGravity(Gravity.CENTER);
-        cover.setBackgroundColor(LIGHT_INK);
+        cover.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0xff0e2233, 0xff07131e}));
         ui.add(cover, ui.mark(R.drawable.sail, LIGHT_BG, 0), 106, 106, 0);
 
         message.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(cover, message, WRAP_CONTENT, WRAP_CONTENT, 6);
-        ProgressBar progress = new ProgressBar(app, null, android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true);
-        progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(LIGHT_BG));
+        tintProgress(app.prefs.routeMode() == RouteMode.RELAY ? TERRACOTTA : SKY);
         ui.add(cover, progress, 152, 14, 18);
-        ui.add(cover, ui.text("轻点左下角悬浮球打开远控菜单", 14, LIGHT_LINE, false, false),
+        ui.add(cover, ui.text("轻点左下角悬浮球打开远控菜单", 14, NOTE, false, false),
                 WRAP_CONTENT, WRAP_CONTENT, 18);
         TextView cancel = ui.text("取消", 16, LIGHT_BG, true, false);
         cancel.setGravity(Gravity.CENTER);
-        ui.tap(cancel, "取消连接", 0x24ffffff, 20, () -> app.end(this, ""));
+        ui.tapDrawable(cancel, "取消连接", ui.tile(0x22e6eff7, 22, 0x40e6eff7), 22, 0x28ffffff,
+                () -> app.end(this, ""));
         ui.add(cover, cancel, 112, 45, 24);
         addView(cover, MATCH_PARENT, MATCH_PARENT);
     }
@@ -196,9 +202,17 @@ final class Session extends FrameLayout
         input(foreground);
     }
 
+    private void tintProgress(int color) {
+        progress.setIndeterminateTintList(ColorStateList.valueOf(color));
+    }
+
     @Override
     public void stage(String stage) {
         message.setText(stage);
+        if (stage != null) {
+            if (stage.contains("中继")) tintProgress(TERRACOTTA);
+            else if (stage.contains("直连")) tintProgress(SKY);
+        }
     }
 
     @Override
@@ -248,6 +262,35 @@ final class Session extends FrameLayout
 
     boolean supportsText() {
         return supportsText;
+    }
+
+    boolean supportsPrivacyScreen() {
+        return supportsPrivacyScreen;
+    }
+
+    boolean privacyScreenEnabled() {
+        return privacyScreenEnabled;
+    }
+
+    void togglePrivacyScreen() {
+        if (live && !closed && supportsPrivacyScreen) {
+            link.privacyScreen(!privacyScreenEnabled);
+        }
+    }
+
+    @Override
+    public void privacyScreenSupported(boolean supported) {
+        supportsPrivacyScreen = supported;
+        app.sessionInfoChanged();
+    }
+
+    @Override
+    public void privacyScreenChanged(boolean enabled, boolean accepted) {
+        boolean previous = privacyScreenEnabled;
+        privacyScreenEnabled = enabled;
+        app.sessionInfoChanged();
+        if (!accepted) app.note("当前电脑不支持隐私屏");
+        else if (enabled != previous) app.note(enabled ? "电脑隐私屏已开启" : "电脑隐私屏已关闭");
     }
 
     @Override
@@ -314,6 +357,11 @@ final class Session extends FrameLayout
         transport = path;
         decoder = codec;
         orb.route(path);
+        if (!live) {
+            if ("中继".equals(path)) tintProgress(TERRACOTTA);
+            else if ("P2P".equals(path)) tintProgress(AZURE);
+            else if ("局域网".equals(path) || "直连".equals(path)) tintProgress(SKY);
+        }
         var display = getDisplay();
         var mode = display == null ? null : display.getMode();
         int panelHz = mode != null ? Math.round(mode.getRefreshRate())
