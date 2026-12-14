@@ -11,10 +11,9 @@ inline constexpr UINT cmd_open = 1001;
 inline constexpr UINT cmd_toggle = 1002;
 inline constexpr UINT cmd_autostart = 1003;
 inline constexpr UINT cmd_exit = 1004;
-inline constexpr UINT cmd_server_primary = 1005;
-inline constexpr UINT cmd_server_secondary = 1006;
+inline constexpr UINT cmd_configure_server = 1005;
 
-std::wstring server_display_name(const std::wstring& server_id);
+std::wstring server_display_name(const View& view);
 
 class TrayIcon {
     HWND hwnd_ = nullptr;

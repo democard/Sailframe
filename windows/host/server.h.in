@@ -1,8 +1,25 @@
 #pragma once
 #include <cstddef>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace sailframe {
+constexpr bool valid_server_host(std::string_view host) {
+    if (host.empty() || host.size() > 253) return false;
+    auto is_alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    };
+    if (!is_alnum(host.front()) || !is_alnum(host.back())) return false;
+    bool prev_dot = false;
+    for (char c : host) {
+        if (!is_alnum(c) && c != '.' && c != '-') return false;
+        if (c == '.' && prev_dot) return false;
+        prev_dot = (c == '.');
+    }
+    return true;
+}
+
 constexpr bool valid_sha256_base64_pin(std::string_view pin) {
     if (pin.size() != 44 || pin[43] != '=') return false;
     constexpr std::string_view alphabet =
@@ -18,24 +35,54 @@ constexpr bool valid_sha256_base64_pin(const char* pin) {
 }
 
 struct ServerProfile {
-    const char* id;
-    const wchar_t* name;
-    const char* host;
-    int port;
-    const char* root_pin;
-    const char* endpoint;
+    std::string id;
+    std::wstring name;
+    std::string host;
+    int port = 9090;
+    std::string root_pin;
+    std::string endpoint;
+    bool builtin = false;
+
+    bool configured() const {
+        return valid_server_host(host) && port >= 1 && port <= 65535 && !endpoint.empty();
+    }
+
+    bool uses_system_ca() const { return root_pin.empty(); }
 };
 
-inline constexpr ServerProfile server_profiles[] = {
-    {"primary", L"主服务器", "@serverHost@", @serverPort@, "@serverCaPin@",
-     "@serverHost@:@serverPort@"},
-    {"secondary", L"备用服务器", "@secondaryHost@", @secondaryPort@,
-     "@secondaryCaPin@", "@secondaryHost@:@secondaryPort@"},
-};
-inline constexpr std::size_t server_profile_count = sizeof(server_profiles) / sizeof(server_profiles[0]);
+inline ServerProfile make_server_profile(std::string id, std::wstring name, std::string host,
+                                         int port, std::string root_pin = {},
+                                         bool builtin = false) {
+    ServerProfile profile;
+    profile.id = std::move(id);
+    profile.host = std::move(host);
+    profile.port = port;
+    profile.root_pin = std::move(root_pin);
+    profile.endpoint = profile.host + ":" + std::to_string(profile.port);
+    profile.name = name.empty() ? std::wstring(profile.host.begin(), profile.host.end())
+                                : std::move(name);
+    profile.builtin = builtin;
+    return profile;
+}
 
-constexpr const ServerProfile* find_server_profile(std::string_view id) {
-    for (const auto& profile : server_profiles)
+inline constexpr bool has_builtin_servers = (@SAILFRAME_HAS_BUILTINS@ != 0);
+
+inline const std::vector<ServerProfile>& builtin_server_profiles() {
+    static const std::vector<ServerProfile> profiles = [] {
+        std::vector<ServerProfile> list;
+        if constexpr (has_builtin_servers) {
+            list.push_back(make_server_profile("primary", L"主服务器", "@serverHost@",
+                                               @serverPort@, "@serverCaPin@", true));
+            list.push_back(make_server_profile("secondary", L"备用服务器", "@secondaryHost@",
+                                               @secondaryPort@, "@secondaryCaPin@", true));
+        }
+        return list;
+    }();
+    return profiles;
+}
+
+inline const ServerProfile* find_server_profile(std::string_view id) {
+    for (const auto& profile : builtin_server_profiles())
         if (id == profile.id) return &profile;
     return nullptr;
 }

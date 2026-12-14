@@ -332,23 +332,31 @@ int main(int argc, char** argv) {
         identity();
         consent();
         reconnect_policy();
-        for (const auto& profile : server_profiles)
+        for (const auto& profile : builtin_server_profiles())
             check(configure_trust(profile), "invalid server CA policy");
-        ServerProfile empty_pin = server_profiles[0];
-        empty_pin.root_pin = "";
-        check(!configure_trust(empty_pin) && !has_trusted_root(empty_pin),
-              "empty server CA pin must be rejected");
-        ServerProfile malformed_pin = server_profiles[0];
+        ServerProfile system_ca = make_server_profile(
+            "custom-1", L"System CA", "signal.example.com", 9090);
+        check(configure_trust(system_ca) && has_trusted_root(system_ca),
+              "empty CA pin uses system CA");
+        ServerProfile pinned = make_server_profile(
+            "custom-2", L"Pinned CA", "signal.example.com", 9090, std::string(43, 'A') + "=");
+        check(configure_trust(pinned), "valid pinned CA policy");
+        ServerProfile malformed_pin = pinned;
         malformed_pin.root_pin = "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!";
         check(!configure_trust(malformed_pin) && !has_trusted_root(malformed_pin),
               "malformed server CA pin must be rejected");
-        ServerProfile null_pin = server_profiles[0];
-        null_pin.root_pin = nullptr;
-        check(!configure_trust(null_pin) && !has_trusted_root(null_pin),
-              "null server CA pin must be rejected");
-        check(configure_trust(), "invalid default CA policy");
-        std::cout << "PASS: rates, DPAPI, authorization, disconnect. Profile CA: "
-                  << (has_trusted_root() ? "ready" : "missing") << '\n';
+        ServerProfile bad_host;
+        bad_host.port = 9090;
+        check(!configure_trust(bad_host) && !has_trusted_root(bad_host),
+              "unconfigured host must be rejected");
+        if constexpr (has_builtin_servers) {
+            check(configure_trust(), "invalid default CA policy");
+        } else {
+            check(!configure_trust() && !has_trusted_root(),
+                  "generic build without built-ins rejects default profile");
+        }
+        std::cout << "PASS: rates, DPAPI, authorization, disconnect. Built-in CA: "
+                  << (has_trusted_root() ? "ready" : "none") << '\n';
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

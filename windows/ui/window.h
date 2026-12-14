@@ -10,7 +10,7 @@ enum class Phase { idle, starting, waiting, request, active, stopping, error };
 
 struct View {
     Phase phase = Phase::idle;
-    std::wstring server, server_id, id, password, remote, route, message;
+    std::wstring server, server_id, server_name, id, password, remote, route, message;
     int rtt = -1, fps = 0;
     bool trustable = false;
 };
@@ -27,10 +27,31 @@ struct TrustManager {
     std::function<int(const std::vector<std::pair<std::string, std::string>>&)> remove;
 };
 
-enum class Action { start, stop, accept, reject, clear_trust, select_primary, select_secondary };
+struct ServerItem {
+    std::wstring id;
+    std::wstring name;
+    std::wstring endpoint;
+    bool custom = false;
+};
+
+struct CustomServerInput {
+    std::wstring name;
+    std::string host;
+    int port = 9090;
+    std::string root_pin;
+};
+
+struct ServerManager {
+    std::function<std::vector<ServerItem>()> list;
+    std::function<bool(const std::wstring& id)> select;
+    std::function<bool(const CustomServerInput&)> save_custom;
+    std::function<bool(const std::wstring& id)> remove_custom;
+};
+
+enum class Action { start, stop, accept, reject, clear_trust };
 
 constexpr UINT show_window_message = WM_APP + 2;
 
 int run_window(HINSTANCE, std::function<View()> poll, std::function<bool(Action)> act,
-               bool start_hidden = false, TrustManager trust = {});
+               bool start_hidden = false, TrustManager trust = {}, ServerManager servers = {});
 } // namespace sailframe

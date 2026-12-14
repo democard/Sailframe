@@ -9,9 +9,9 @@ std::wstring phase_summary(const View& view, int active_seconds, bool for_menu) 
     const std::wstring prefix = for_menu ? L"状态：" : L"Sailframe · ";
     switch (view.phase) {
     case Phase::waiting: {
-        const auto name = server_display_name(view.server_id);
-        if (name.empty()) return prefix + L"等待平板连接";
-        return for_menu ? prefix + L"等待连接 · " + name : prefix + L"等待连接 (" + name + L")";
+        if (view.server_name.empty()) return prefix + L"等待平板连接";
+        return for_menu ? prefix + L"等待连接 · " + view.server_name
+                        : prefix + L"等待连接 (" + view.server_name + L")";
     }
     case Phase::active: {
         std::wstring text = prefix;
@@ -27,16 +27,15 @@ std::wstring phase_summary(const View& view, int active_seconds, bool for_menu) 
     case Phase::starting: return prefix + L"正在连接服务器";
     case Phase::stopping: return prefix + L"正在断开";
     case Phase::error: return prefix + L"连接失败";
-    case Phase::idle: return prefix + L"已暂停等待";
+    case Phase::idle:
+        return prefix + (view.server_id.empty() ? L"未配置服务器" : L"已暂停等待");
     }
     return for_menu ? L"状态：未知" : L"Sailframe";
 }
 } // namespace
 
-std::wstring server_display_name(const std::wstring& server_id) {
-    if (server_id == L"secondary") return L"备用服务器";
-    if (server_id == L"primary") return L"主服务器";
-    return {};
+std::wstring server_display_name(const View& view) {
+    return !view.server_name.empty() ? view.server_name : L"未配置服务器";
 }
 
 NOTIFYICONDATAW TrayIcon::make_data(UINT flags, const std::wstring& tip) const {
@@ -89,6 +88,8 @@ void TrayIcon::show_menu(const View& view, int active_seconds) const {
     switch (view.phase) {
     case Phase::active: toggle_label = L"断开连接"; break;
     case Phase::idle:
+        toggle_label = view.server_id.empty() ? L"配置服务器" : L"允许连接";
+        break;
     case Phase::error: toggle_label = L"允许连接"; break;
     case Phase::stopping:
         toggle_label = L"正在断开…";
@@ -97,14 +98,8 @@ void TrayIcon::show_menu(const View& view, int active_seconds) const {
     default: toggle_label = L"暂停等待"; break;
     }
     AppendMenuW(menu, toggle_flags, cmd_toggle, toggle_label);
+    AppendMenuW(menu, MF_STRING, cmd_configure_server, L"切换 / 添加服务器…");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    if (HMENU servers = CreatePopupMenu()) {
-        AppendMenuW(servers, MF_STRING | (view.server_id == L"primary" ? MF_CHECKED : 0),
-                    cmd_server_primary, L"主服务器");
-        AppendMenuW(servers, MF_STRING | (view.server_id == L"secondary" ? MF_CHECKED : 0),
-                    cmd_server_secondary, L"备用服务器");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(servers), L"切换服务器");
-    }
     AppendMenuW(menu, MF_STRING | (autostart_enabled() ? MF_CHECKED : MF_UNCHECKED),
                 cmd_autostart, L"开机自启");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);

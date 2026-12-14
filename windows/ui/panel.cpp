@@ -15,10 +15,9 @@ std::wstring grouped(const std::wstring& id) {
 }
 
 std::wstring server_short(const View& v) {
-    if (v.server_id == L"primary") return L"主服务器";
-    if (v.server_id == L"secondary") return L"备用服务器";
+    if (!v.server_name.empty()) return v.server_name;
     if (!v.server.empty()) return v.server;
-    return L"未配置";
+    return L"点击配置";
 }
 
 void devices(Graphics& g) {
@@ -139,7 +138,8 @@ const wchar_t* Panel::caption(Control control) const {
     case reveal: return view.phase == Phase::waiting ? (visible ? L"隐藏密码" : L"显示密码") : nullptr;
     case decline: return view.phase == Phase::request ? L"拒绝" : nullptr;
     case clear_trust:
-        if (view.phase != Phase::idle && view.phase != Phase::waiting && view.phase != Phase::error)
+        if (view.server_id.empty() ||
+            (view.phase != Phase::idle && view.phase != Phase::waiting && view.phase != Phase::error))
             return nullptr;
         if (feedback == Feedback::trust_cleared) return L"可信设备已清除";
         if (feedback == Feedback::trust_failed) return L"清除失败，请重试";
@@ -147,7 +147,7 @@ const wchar_t* Panel::caption(Control control) const {
     case server_select: return L"切换服务器";
     case primary:
         switch (view.phase) {
-        case Phase::idle: return L"允许连接";
+        case Phase::idle: return view.server_id.empty() ? L"配置服务器" : L"允许连接";
         case Phase::starting: return L"取消";
         case Phase::waiting: return nullptr;
         case Phase::request: return view.trustable ? L"同意并信任" : L"同意连接";
@@ -353,7 +353,10 @@ void Panel::paint(Graphics& g) const {
     case Phase::starting: pill(g, left, 86, L"连接中", theme::mint, theme::mint_text, theme::mint_bg, theme::mint_rim); break;
     case Phase::stopping: pill(g, left, 86, L"断开中", theme::idle_dot, theme::idle_text, theme::idle_bg, theme::idle_rim); break;
     case Phase::error: pill(g, left, 86, L"连接失败", theme::coral, theme::coral_text, theme::coral_bg, theme::coral_rim); break;
-    case Phase::idle: pill(g, left, 86, L"已暂停", theme::idle_dot, theme::idle_text, theme::idle_bg, theme::idle_rim); break;
+    case Phase::idle:
+        pill(g, left, 86, view.server_id.empty() ? L"未配置" : L"已暂停",
+             theme::idle_dot, theme::idle_text, theme::idle_bg, theme::idle_rim);
+        break;
     }
 
     switch (view.phase) {
@@ -395,8 +398,13 @@ void Panel::paint(Graphics& g) const {
         devices(g);
         g.Restore(state);
         if (view.phase == Phase::idle) {
-            title(L"远程访问", 172);
-            message(L"开启后在平板输入本机 ID 与密码即可连接", 222);
+            if (view.server_id.empty()) {
+                title(L"配置信令服务器", 172);
+                message(L"首次使用请先填写服务器地址与端口", 222);
+            } else {
+                title(L"远程访问", 172);
+                message(L"开启后在平板输入本机 ID 与密码即可连接", 222);
+            }
             if (!view.message.empty()) message(view.message, 254);
         } else {
             const auto text = view.phase == Phase::error ? L"连接失败" :

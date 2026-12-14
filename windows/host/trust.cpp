@@ -113,6 +113,11 @@ struct LocalBytes : DATA_BLOB {
 }
 
 bool configure_trust(const ServerProfile& profile) {
+    if (!profile.configured()) return false;
+    if (profile.root_pin.empty()) {
+        SailframeSetSignalPin(nullptr);
+        return true;
+    }
     std::array<BYTE, 32> pin{};
     if (!valid_sha256_base64_pin(profile.root_pin) || !decode(profile.root_pin, pin))
         return false;
@@ -120,9 +125,14 @@ bool configure_trust(const ServerProfile& profile) {
     return true;
 }
 
-bool configure_trust() { return configure_trust(server_profiles[0]); }
+bool configure_trust() {
+    const auto& profiles = builtin_server_profiles();
+    return !profiles.empty() && configure_trust(profiles[0]);
+}
 
 bool has_trusted_root(const ServerProfile& profile) {
+    if (!profile.configured()) return false;
+    if (profile.root_pin.empty()) return true;
     std::array<BYTE, 32> pin{};
     if (!valid_sha256_base64_pin(profile.root_pin) || !decode(profile.root_pin, pin))
         return false;
@@ -141,7 +151,10 @@ bool has_trusted_root(const ServerProfile& profile) {
     return false;
 }
 
-bool has_trusted_root() { return has_trusted_root(server_profiles[0]); }
+bool has_trusted_root() {
+    const auto& profiles = builtin_server_profiles();
+    return !profiles.empty() && has_trusted_root(profiles[0]);
+}
 
 bool valid_device_key(std::string_view encoded) {
     Algorithm algorithm;
@@ -391,5 +404,8 @@ void clear_device_trust(const ServerProfile& profile) {
     DeviceTrustStore(app_directory(), profile.endpoint).clear();
 }
 
-void clear_device_trust() { clear_device_trust(server_profiles[0]); }
+void clear_device_trust() {
+    const auto& profiles = builtin_server_profiles();
+    if (!profiles.empty()) clear_device_trust(profiles[0]);
+}
 } // namespace sailframe

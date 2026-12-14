@@ -1,45 +1,30 @@
 #include "identity.h"
 #include "reconnect.h"
 #include "server.h"
+#include "server_store.h"
 #include "session.h"
-#include "server_selection.h"
 #include "trust.h"
 #include "ui/autostart.h"
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <windows.h>
 
 namespace sailframe {
 namespace {
-std::string load_server_profile_id() {
-    try {
-        std::ifstream input(app_directory() / L"server-profile.txt", std::ios::binary);
-        std::string id;
-        if (input >> id) return id;
-    } catch (...) {}
-    return {};
-}
-
-bool save_server_profile(const ServerProfile& profile) {
-    try {
-        const auto directory = app_directory();
-        std::filesystem::create_directories(directory);
-        const auto path = directory / L"server-profile.txt";
-        auto next = path;
-        next += L".new";
-        std::ofstream output(next, std::ios::binary | std::ios::trunc);
-        output << profile.id;
-        output.close();
-        return output && MoveFileExW(next.c_str(), path.c_str(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    } catch (...) {
-        return false;
-    }
-}
-
 std::wstring display_server(const ServerProfile& profile) {
-    return std::wstring(profile.name) + L" · " + wide(profile.endpoint);
+    return profile.name + L" · " + wide(profile.endpoint);
+}
+
+void apply_server_meta(View& view, const std::optional<ServerProfile>& current) {
+    if (current) {
+        view.server = display_server(*current);
+        view.server_id = wide(current->id);
+        view.server_name = current->name;
+    } else {
+        view.server.clear();
+        view.server_id.clear();
+        view.server_name.clear();
+    }
 }
 
 std::string group_digits(std::string_view digits) {
@@ -67,37 +52,49 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return 1;
     }
 
-    ServerSelection selection;
-    selection.restore(load_server_profile_id());
-    auto selected = [&]() -> const ServerProfile& { return selection.current(); };
+    const auto data_dir = app_directory();
+    ServerStore server_store;
+    server_store.load(data_dir);
+
     View idle;
-    idle.server = display_server(selected());
-    idle.server_id = wide(selected().id);
+    apply_server_meta(idle, server_store.current());
     std::unique_ptr<Session> session;
     ReconnectPolicy reconnect;
     bool fatal_config_error = false;
+
     auto start_session = [&] {
         session.reset();
         fatal_config_error = false;
         idle = View{};
-        idle.server = display_server(selected());
-        idle.server_id = wide(selected().id);
-        if (!configure_trust(selected())) {
+        const auto current = server_store.current();
+        apply_server_meta(idle, current);
+        if (!current) {
+            reconnect.cancel();
+            return;
+        }
+        if (!configure_trust(*current)) {
             fatal_config_error = true;
             idle.phase = Phase::error;
             idle.message = L"服务器 CA 指纹配置无效，已拒绝连接。";
             return;
         }
         try {
-            session = std::make_unique<Session>(selected());
+            session = std::make_unique<Session>(*current);
         } catch (...) {
             idle.phase = Phase::error;
             idle.message = L"无法启动连接线程。";
         }
     };
-    start_session();
+
+    if (server_store.current()) {
+        reconnect.arm();
+        start_session();
+    } else {
+        reconnect.cancel();
+    }
+
     auto handle_error = [&](View current) -> View {
-        if (fatal_config_error || !reconnect.enabled()) return current;
+        if (fatal_config_error || !reconnect.enabled() || !server_store.current()) return current;
         const auto now = ReconnectPolicy::Clock::now();
         if (reconnect.poll_retry(now)) {
             start_session();
@@ -108,6 +105,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             current.message, reconnect.seconds_remaining(now), reconnect.attempts());
         return current;
     };
+
     auto poll = [&] {
         if (session) {
             auto current = session->snapshot();
@@ -128,31 +126,86 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (idle.phase == Phase::error) return handle_error(idle);
         return idle;
     };
-    auto choose_server = [&](const ServerProfile& next) -> bool {
-        if (selected().id == std::string_view(next.id)) return true;
-        const auto result = selection.select(next.id, false,
-            [](const ServerProfile&) { return true; },
-            [&](const ServerProfile& candidate) {
-                if (save_server_profile(candidate)) return true;
-                MessageBoxW(nullptr, L"无法保存服务器选择，请检查本机应用数据目录。",
-                            L"Sailframe", MB_ICONERROR);
-                return false;
+
+    auto persist_servers = [&] {
+        if (server_store.save(data_dir)) return true;
+        MessageBoxW(nullptr, L"无法保存服务器配置，请检查本机应用数据目录。",
+                    L"Sailframe", MB_ICONERROR);
+        return false;
+    };
+
+    ServerManager servers;
+    servers.list = [&] {
+        std::vector<ServerItem> items;
+        for (const auto& profile : server_store.all()) {
+            items.push_back({
+                wide(profile.id),
+                profile.name,
+                wide(profile.endpoint),
+                !profile.builtin,
             });
-        if (result == ServerSelectionResult::rejected) return false;
-        if (result == ServerSelectionResult::changed) {
-            reconnect.arm();
-            start_session();
+        }
+        return items;
+    };
+    servers.select = [&](const std::wstring& id) -> bool {
+        const auto utf8_id = detail::wide_to_utf8(id);
+        const auto previous = server_store.current();
+        if (previous && previous->id == utf8_id) return true;
+        if (!server_store.select(utf8_id)) return false;
+        if (!persist_servers()) {
+            if (previous) server_store.select(previous->id);
+            return false;
+        }
+        reconnect.arm();
+        start_session();
+        return true;
+    };
+    servers.save_custom = [&](const CustomServerInput& input) -> bool {
+        ServerStore backup = server_store;
+        if (!server_store.upsert_custom(input.name, input.host, input.port, input.root_pin)) {
+            return false;
+        }
+        if (!persist_servers()) {
+            server_store = std::move(backup);
+            return false;
+        }
+        reconnect.arm();
+        start_session();
+        return true;
+    };
+    servers.remove_custom = [&](const std::wstring& id) -> bool {
+        const auto utf8_id = detail::wide_to_utf8(id);
+        const auto previous = server_store.current();
+        const bool removing_current = previous && previous->id == utf8_id;
+        ServerStore backup = server_store;
+        if (!server_store.remove_custom(utf8_id)) return false;
+        if (!persist_servers()) {
+            server_store = std::move(backup);
+            return false;
+        }
+        if (removing_current) {
+            if (server_store.current()) {
+                reconnect.arm();
+                start_session();
+            } else {
+                session.reset();
+                reconnect.cancel();
+                idle = View{};
+                apply_server_meta(idle, std::nullopt);
+            }
         }
         return true;
     };
+
     auto act = [&](Action action) -> bool {
         if (action == Action::clear_trust) {
-            try { clear_device_trust(selected()); return true; }
+            const auto current = server_store.current();
+            if (!current) return false;
+            try { clear_device_trust(*current); return true; }
             catch (...) { return false; }
         }
-        if (action == Action::select_primary) return choose_server(server_profiles[0]);
-        if (action == Action::select_secondary) return choose_server(server_profiles[1]);
         if (action == Action::start) {
+            if (!server_store.current()) return false;
             auto phase = poll().phase;
             if (phase != Phase::idle && phase != Phase::error) return false;
             reconnect.arm();
@@ -163,8 +216,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 if (session->snapshot().phase == Phase::error) {
                     session.reset();
                     idle = View{};
-                    idle.server = display_server(selected());
-                    idle.server_id = wide(selected().id);
+                    apply_server_meta(idle, server_store.current());
                     idle.phase = Phase::idle;
                     return true;
                 }
@@ -178,11 +230,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         return true;
     };
+
     TrustManager trust;
     trust.list = [&]() -> std::vector<TrustedItem> {
         std::vector<TrustedItem> items;
+        const auto current = server_store.current();
+        if (!current) return items;
         try {
-            for (const auto& device : list_device_trust(selected())) {
+            for (const auto& device : list_device_trust(*current)) {
                 TrustedItem item;
                 item.host = device.host;
                 item.key = device.key;
@@ -200,14 +255,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return items;
     };
     trust.remove = [&](const std::vector<std::pair<std::string, std::string>>& targets) -> int {
+        const auto current = server_store.current();
+        if (!current) return -1;
         try {
-            return static_cast<int>(remove_device_trust(selected(), targets));
+            return static_cast<int>(remove_device_trust(*current, targets));
         } catch (...) {
             return -1;
         }
     };
+
     const bool start_hidden = has_tray_flag(GetCommandLineW());
-    int result = run_window(instance, poll, act, start_hidden, std::move(trust));
+    int result = run_window(instance, poll, act, start_hidden, std::move(trust), std::move(servers));
     session.reset();
     CloseHandle(mutex);
     return result;

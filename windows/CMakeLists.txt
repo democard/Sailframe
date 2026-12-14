@@ -67,8 +67,10 @@ if(BUILD_TESTING)
 
   add_executable(server_profile_test tests/server_profile_test.cpp)
   target_compile_features(server_profile_test PRIVATE cxx_std_17)
+  target_compile_definitions(server_profile_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
   target_include_directories(server_profile_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host"
                                                         "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_link_libraries(server_profile_test PRIVATE sailframe_json)
   add_test(NAME server_profile_contract COMMAND server_profile_test)
   add_test(NAME server_pin_configuration_contract
            COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/server_pin_configuration_test.cmake)

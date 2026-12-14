@@ -106,9 +106,9 @@ public:
 
 private:
     bool connect() {
-        const auto host_size = std::strlen(profile_.host) + 1;
+        const auto host_size = profile_.host.size() + 1;
         if (host_size > sizeof(params_.signal_server_ip)) return false;
-        std::memcpy(params_.signal_server_ip, profile_.host, host_size);
+        std::memcpy(params_.signal_server_ip, profile_.host.c_str(), host_size);
         params_.signal_server_port = profile_.port;
         params_.user_id = login_.c_str();
         params_.enable_srtp = true;
@@ -341,8 +341,6 @@ void Session::act(Action action) {
     case Action::reject: room_.finish(L"已拒绝本次连接"); break;
     case Action::stop: room_.finish(); break;
     case Action::start:
-    case Action::select_primary:
-    case Action::select_secondary:
         break;
     }
 }

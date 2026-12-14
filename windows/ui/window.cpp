@@ -26,8 +26,8 @@ constexpr Control controls[] = {copy_id, reveal, decline, primary, clear_trust, 
 
 bool changed(const View& a, const View& b) {
     auto snapshot = [](const View& v) {
-        return std::tie(v.phase, v.server, v.server_id, v.id, v.password, v.remote,
-                        v.route, v.message, v.rtt, v.fps, v.trustable);
+        return std::tie(v.phase, v.server, v.server_id, v.server_name, v.id, v.password,
+                        v.remote, v.route, v.message, v.rtt, v.fps, v.trustable);
     };
     return snapshot(a) != snapshot(b);
 }
@@ -101,6 +101,7 @@ class Window {
     std::function<View()> poll_;
     std::function<bool(Action)> act_;
     TrustManager trust_;
+    ServerManager servers_;
     Panel panel_;
     TrayIcon tray_;
     mutable Backdrop backdrop_;
@@ -262,7 +263,9 @@ class Window {
                  (next.route != panel_.view.route || next.rtt != panel_.view.rtt)) ||
                 next.server_id != panel_.view.server_id;
         bool changed_controls = transition || next.password != panel_.view.password ||
-                next.server_id != panel_.view.server_id || next.server != panel_.view.server;
+                next.server_id != panel_.view.server_id ||
+                next.server_name != panel_.view.server_name ||
+                next.server != panel_.view.server;
         if (changed_controls) {
             panel_.visible = false;
             panel_.feedback = Feedback::none;
@@ -293,29 +296,77 @@ class Window {
         }
     }
 
-    void switch_server(Action target, const wchar_t* target_name, const wchar_t* target_id) {
-        if (panel_.view.server_id == target_id) return;
-        if (panel_.view.phase == Phase::active || panel_.view.phase == Phase::request) {
+    bool confirm_disconnect(const std::wstring& title, const std::wstring& body,
+                            const std::wstring& confirm_text) {
+        if (panel_.view.phase != Phase::active && panel_.view.phase != Phase::request) return true;
+        ModalGuard modal(*this);
+        return show_confirm_dialog(hwnd_, instance_, dpi_, title, body, confirm_text);
+    }
+
+    void open_server_dialog() {
+        if (!servers_.save_custom) return;
+        std::optional<CustomServerInput> input;
+        {
             ModalGuard modal(*this);
-            const bool ok = show_confirm_dialog(
-                hwnd_, instance_, dpi_, L"切换服务器",
-                std::wstring(L"切换后会断开当前连接，确定切换到") + target_name + L"吗？",
-                L"切换");
-            if (!ok) return;
+            input = show_server_dialog(hwnd_, instance_, dpi_);
         }
-        act_(target);
+        if (!input) return;
+        const std::wstring label = !input->name.empty()
+                ? input->name
+                : std::wstring(input->host.begin(), input->host.end());
+        if (!confirm_disconnect(L"切换服务器",
+                L"切换后会断开当前连接，确定切换到「" + label + L"」吗？", L"切换")) {
+            return;
+        }
+        servers_.save_custom(*input);
     }
 
     void select_server() {
+        if (!servers_.list) return;
+        const auto items = servers_.list();
+        if (items.empty()) {
+            open_server_dialog();
+            return;
+        }
         RECT area{};
         GetWindowRect(GetDlgItem(hwnd_, server_select), &area);
+        bool delete_requested = false;
         std::wstring picked;
         {
             ModalGuard modal(*this);
-            picked = show_server_menu(hwnd_, instance_, dpi_, area, panel_.view.server_id);
+            picked = show_server_menu(hwnd_, instance_, dpi_, area, items,
+                                      panel_.view.server_id, &delete_requested);
         }
-        if (picked == L"primary") switch_server(Action::select_primary, L"主服务器", L"primary");
-        else if (picked == L"secondary") switch_server(Action::select_secondary, L"备用服务器", L"secondary");
+        if (picked.empty()) return;
+        if (picked == L"__add__") {
+            open_server_dialog();
+            return;
+        }
+        std::wstring label = picked;
+        for (const auto& item : items) {
+            if (item.id == picked) {
+                label = item.name;
+                break;
+            }
+        }
+        if (delete_requested) {
+            if (!servers_.remove_custom) return;
+            ModalGuard modal(*this);
+            const bool active_target = picked == panel_.view.server_id &&
+                    (panel_.view.phase == Phase::active || panel_.view.phase == Phase::request);
+            const std::wstring body = active_target
+                    ? L"将断开当前连接并删除自定义服务器「" + label + L"」，确定继续吗？"
+                    : L"确定删除自定义服务器「" + label + L"」吗？";
+            if (!show_confirm_dialog(hwnd_, instance_, dpi_, L"删除服务器", body, L"删除")) return;
+            servers_.remove_custom(picked);
+            return;
+        }
+        if (picked == panel_.view.server_id || !servers_.select) return;
+        if (!confirm_disconnect(L"切换服务器",
+                L"切换后会断开当前连接，确定切换到「" + label + L"」吗？", L"切换")) {
+            return;
+        }
+        servers_.select(picked);
     }
 
     void click(Control id) {
@@ -339,6 +390,10 @@ class Window {
         case primary:
             switch (panel_.view.phase) {
             case Phase::idle:
+                resume_after_unlock_ = false;
+                if (panel_.view.server_id.empty()) open_server_dialog();
+                else act_(Action::start);
+                break;
             case Phase::error:
                 resume_after_unlock_ = false;
                 act_(Action::start);
@@ -356,7 +411,7 @@ class Window {
                 {
                     ModalGuard modal(*this);
                     removed = show_trust_dialog(hwnd_, instance_, dpi_,
-                                                server_display_name(panel_.view.server_id), trust_);
+                                                server_display_name(panel_.view), trust_);
                 }
                 if (removed) {
                     panel_.feedback = Feedback::trust_cleared;
@@ -591,15 +646,20 @@ class Window {
                 case cmd_open: show_window(); break;
                 case cmd_toggle:
                     resume_after_unlock_ = false;
-                    if (panel_.view.phase == Phase::idle || panel_.view.phase == Phase::error) {
+                    if (panel_.view.phase == Phase::idle && panel_.view.server_id.empty()) {
+                        show_window();
+                        open_server_dialog();
+                    } else if (panel_.view.phase == Phase::idle || panel_.view.phase == Phase::error) {
                         act_(Action::start);
                     } else if (panel_.view.phase != Phase::stopping) {
                         act_(Action::stop);
                     }
                     break;
                 case cmd_autostart: set_autostart(!autostart_enabled()); break;
-                case cmd_server_primary: switch_server(Action::select_primary, L"主服务器", L"primary"); break;
-                case cmd_server_secondary: switch_server(Action::select_secondary, L"备用服务器", L"secondary"); break;
+                case cmd_configure_server:
+                    show_window();
+                    select_server();
+                    break;
                 case cmd_exit:
                     quitting_ = true;
                     resume_after_unlock_ = false;
@@ -684,9 +744,9 @@ class Window {
 
 public:
     Window(std::function<View()> poll, std::function<bool(Action)> act, bool start_hidden = false,
-           TrustManager trust = {})
+           TrustManager trust = {}, ServerManager servers = {})
         : start_hidden_(start_hidden), poll_(std::move(poll)), act_(std::move(act)),
-          trust_(std::move(trust)) {}
+          trust_(std::move(trust)), servers_(std::move(servers)) {}
 
     int run(HINSTANCE instance) {
         instance_ = instance;
@@ -732,7 +792,7 @@ public:
 
 namespace sailframe {
 int run_window(HINSTANCE instance, std::function<View()> poll, std::function<bool(Action)> act,
-               bool start_hidden, TrustManager trust) {
+               bool start_hidden, TrustManager trust, ServerManager servers) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     Gdiplus::GdiplusStartupInput options;
@@ -741,7 +801,8 @@ int run_window(HINSTANCE instance, std::function<View()> poll, std::function<boo
         if (SUCCEEDED(com_hr)) CoUninitialize();
         return 1;
     }
-    int result = ui::Window(std::move(poll), std::move(act), start_hidden, std::move(trust)).run(instance);
+    int result = ui::Window(std::move(poll), std::move(act), start_hidden,
+                            std::move(trust), std::move(servers)).run(instance);
     Gdiplus::GdiplusShutdown(token);
     if (SUCCEEDED(com_hr)) CoUninitialize();
     return result;

@@ -24,8 +24,9 @@ void callback(void* context, F action) noexcept {
 } // namespace
 
 Room::Room(const ServerProfile& profile) {
-    state_.server = std::wstring(profile.name) + L" · " + wide(profile.endpoint);
+    state_.server = profile.name + L" · " + wide(profile.endpoint);
     state_.server_id = wide(profile.id);
+    state_.server_name = profile.name;
     state_.phase = Phase::starting;
 }
 

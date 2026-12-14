@@ -1,6 +1,6 @@
 # Sailframe · Windows 被控端
 
-从本目录构建前，准备 [MiniRTC SDK](sdk/README.md) 和项目根目录的 `android/private.properties`（可复制 `android/private.properties.example` 修改）。其中 `serverHost`、`serverPort` 和 `serverCaPin` 配置主服务器端点；可选 `secondaryHost`、`secondaryPort` 和 `secondaryCaPin` 配置备用端点。两个端点都强制校验根指纹，缺少或无效时拒绝构建/连接。程序默认主服务器，可在窗口菜单切换到备用服务器；平板与电脑必须使用同一信令服务器。
+从本目录构建前，准备 [MiniRTC SDK](sdk/README.md)。程序支持在界面内直接添加、切换、删除自定义信令服务器（支持系统 CA 留空指纹，或填写自建根证书 44 位 SHA-256 Base64 指纹），连接失败时会自动退避重连直到手动取消。如需在编译期预置默认主/备服务器，可在项目根目录准备 `android/private.properties`（参考 `android/private.properties.example`）。平板与电脑必须使用同一信令服务器。
 
 ~~~powershell
 cmake -S . -B build-host -G "Visual Studio 17 2022" -A x64 -DSAILFRAME_HOST=ON
