@@ -9,7 +9,7 @@ ctest --test-dir build-host -C Release --output-on-failure
 .\build-host\Release\Sailframe.exe
 ~~~
 
-启动后点「允许连接」，平板连接本机 ID，再在电脑确认本次授权。切换服务器会重建会话；主机身份和可信平板按服务器隔离。会话只共享主显示器。平板 0.1.9 支持设置 1–144 的采集上限。host/session.cpp 负责会话，room.cpp 管理回调队列，media、input、cursor 和 ui 各自独立。手动测试目标 local_pair 仅供同机合成视频互通验证。
+启动后点「允许连接」，平板连接本机 ID，再在电脑确认本次授权。切换服务器会重建会话；主机身份和可信平板按服务器隔离。会话只共享主显示器。平板 0.2.0 支持设置 1–144 的采集上限与「自动 / 直连 / 中继」连接模式。host/session.cpp 负责会话，room.cpp 管理回调队列，media、input、cursor 和 ui 各自独立。手动测试目标 local_pair 仅供同机合成视频互通验证。
 
 ## 单独使用采集节奏库
 

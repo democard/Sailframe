@@ -137,7 +137,7 @@ final class Session extends FrameLayout
     void connect(Login login) {
         postDelayed(timeout, 58000);
         link.connectWith(app.prefs.profile(), id, login, app.prefs.quality(),
-                app.prefs.fps(), app.prefs.videoPreference(), app.prefs.relay());
+                app.prefs.fps(), app.prefs.videoPreference(), app.prefs.routeMode());
         input(app.hasWindowFocus());
     }
 

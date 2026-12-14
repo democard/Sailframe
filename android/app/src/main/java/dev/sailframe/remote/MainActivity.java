@@ -379,25 +379,34 @@ public final class MainActivity extends Activity {
     }
 
     private void network() {
-        NetworkPanel network = new NetworkPanel(ui, panel("网络状态", 276),
-                prefs.relay(), prefs.hud(), this::switchRouteMode, session::showHud);
+        NetworkPanel network = new NetworkPanel(ui, panel("网络状态", 296),
+                prefs.routeMode(), prefs.hud(), this::switchRouteMode, session::showHud);
         refreshPanel = () -> session.report(network);
         sessionInfoChanged();
     }
 
-    private void switchRouteMode(boolean useRelay) {
-        boolean actualMismatch = session != null
-                && ((useRelay && !"中继".equals(session.currentRoute()))
-                    || (!useRelay && !"直连".equals(session.currentRoute())));
-        if (prefs.relay() == useRelay && !actualMismatch) return;
-        prefs.relay(useRelay);
+    private void switchRouteMode(int mode) {
+        int targetMode = RouteMode.normalize(mode);
+        String route = session == null ? "" : session.currentRoute();
+        boolean actualMismatch = session != null && switch (targetMode) {
+            case RouteMode.RELAY -> !"中继".equals(route);
+            case RouteMode.DIRECT -> !RouteMode.isDirectPath(route);
+            default -> "中继".equals(route);
+        };
+        if (prefs.routeMode() == targetMode && !actualMismatch) return;
+        if (session != null && targetMode == RouteMode.AUTO && RouteMode.isDirectPath(route)) {
+            prefs.routeMode(targetMode);
+            home.showConnection();
+            return;
+        }
+        prefs.routeMode(targetMode);
         home.showConnection();
         if (session == null) return;
         String targetId = session.deviceId();
         String saved = prefs.access(targetId);
         dismiss();
         if (saved.isEmpty()) {
-            note(useRelay ? "已设为中继，下次重连生效" : "已设为直连，下次重连生效");
+            note("已设为" + RouteMode.label(targetMode) + "，下次重连生效");
             return;
         }
         Session old = session;
@@ -411,7 +420,7 @@ public final class MainActivity extends Activity {
             Session next = new Session(this, targetId);
             showSession(next);
             next.connectAfter(Login.saved(saved), 800,
-                    useRelay ? "正在切换为中继" : "正在切换为直连");
+                    "正在切换为" + RouteMode.label(targetMode));
         } else if (!isFinishing() && !isDestroyed()) {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                     | WindowManager.LayoutParams.FLAG_SECURE);

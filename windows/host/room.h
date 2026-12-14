@@ -1,4 +1,5 @@
 #pragma once
+#include "route_classify.h"
 #include "ui/window.h"
 #include <minirtc.h>
 #include <atomic>
@@ -18,6 +19,7 @@ struct Event {
     std::string remote, channel, data;
     bool encrypted = false;
     MiniRtcTraversalMode mode = MiniRtcTraversalUnknown;
+    DirectRouteTier direct_tier = DirectRouteTier::Generic;
     int rtt = -1;
     double rtt_ms = -1;
     std::uint32_t video_bitrate_bps{}, video_rtp_packets{};

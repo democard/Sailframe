@@ -176,7 +176,13 @@ private:
         case Event::path:
             if (remote_.empty()) remote_ = e.remote;
             encrypted_ = e.encrypted;
-            if (e.mode == MiniRtcTraversalP2P) view_.route = L"直连";
+            if (e.mode == MiniRtcTraversalP2P) {
+                switch (e.direct_tier) {
+                case DirectRouteTier::Lan: view_.route = L"局域网"; break;
+                case DirectRouteTier::WanP2p: view_.route = L"P2P"; break;
+                default: view_.route = L"直连"; break;
+                }
+            }
             if (e.mode == MiniRtcTraversalRelay) view_.route = L"中继";
             view_.rtt = e.rtt;
             diagnostics_.network(e.mode, e.video_bitrate_bps, e.video_rtp_packets,

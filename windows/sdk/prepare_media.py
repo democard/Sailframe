@@ -424,9 +424,14 @@ def prepare_ice_agent(source, output):
     code = source.read_text(encoding="utf-8")
     old_include = "#include <gio/gnetworking.h>"
     new_include = """#include <gio/gnetworking.h>
+#include <cstring>
 #include <cwctype>
+#include <iterator>
+#include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #ifdef _WIN32
 #include <iphlpapi.h>
 #include <mswsock.h>
@@ -515,23 +520,163 @@ std::set<std::string> VirtualAdapterIps() {
 }
 #endif
 
+std::unordered_map<std::string, std::string> PhysicalIpv4Gateways() {
+  std::unordered_map<std::string, std::string> result;
+#ifdef _WIN32
+  ULONG size = 16384;
+  std::vector<unsigned char> buffer(size);
+  const ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST |
+                      GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+  ULONG status = GetAdaptersAddresses(AF_INET, flags, nullptr,
+                                      reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()), &size);
+  if (status == ERROR_BUFFER_OVERFLOW) {
+    buffer.resize(size);
+    status = GetAdaptersAddresses(AF_INET, flags, nullptr,
+                                  reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()), &size);
+  }
+  if (status != NO_ERROR) return result;
+  auto lower = [](const wchar_t* text) {
+    std::wstring out;
+    if (!text) return out;
+    for (; *text; ++text) out.push_back(static_cast<wchar_t>(std::towlower(*text)));
+    return out;
+  };
+  auto has_virtual_tag = [&](const std::wstring& s) {
+    for (const wchar_t* tag : {L"meta", L"clash", L"mihomo", L"wintun", L"tap-windows",
+                               L"hyper-v", L"wsl", L"vethernet", L"virtualbox", L"vmware", L"docker"}) {
+      if (s.find(tag) != std::wstring::npos) return true;
+    }
+    return false;
+  };
+  for (auto* a = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()); a; a = a->Next) {
+    const std::wstring name = lower(a->FriendlyName);
+    const std::wstring desc = lower(a->Description);
+    if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_TUNNEL ||
+        has_virtual_tag(name) || has_virtual_tag(desc)) {
+      continue;
+    }
+    std::string gw;
+    for (auto* g = a->FirstGatewayAddress; g; g = g->Next) {
+      if (!g->Address.lpSockaddr || g->Address.lpSockaddr->sa_family != AF_INET) continue;
+      char gw_buf[INET_ADDRSTRLEN]{};
+      const auto* gsa = reinterpret_cast<const sockaddr_in*>(g->Address.lpSockaddr);
+      if (inet_ntop(AF_INET, &gsa->sin_addr, gw_buf, sizeof(gw_buf))) {
+        gw = gw_buf;
+        break;
+      }
+    }
+    if (gw.empty()) continue;
+    for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+      if (!u->Address.lpSockaddr || u->Address.lpSockaddr->sa_family != AF_INET) continue;
+      char ip_buf[INET_ADDRSTRLEN]{};
+      const auto* sa = reinterpret_cast<const sockaddr_in*>(u->Address.lpSockaddr);
+      if (inet_ntop(AF_INET, &sa->sin_addr, ip_buf, sizeof(ip_buf))) {
+        result[ip_buf] = gw;
+      }
+    }
+  }
+#endif
+  return result;
+}
+
+void SendNatPmpUdpMapping(GSocket* socket, const std::unordered_map<std::string, std::string>& gateways) {
+#ifdef _WIN32
+  if (gateways.empty()) return;
+  auto* local_addr = g_socket_get_local_address(socket, nullptr);
+  if (!local_addr) return;
+  std::string local_ip;
+  uint16_t local_port = 0;
+  if (G_IS_INET_SOCKET_ADDRESS(local_addr)) {
+    auto* inet = G_INET_SOCKET_ADDRESS(local_addr);
+    local_port = g_inet_socket_address_get_port(inet);
+    if (auto* ip_obj = g_inet_socket_address_get_address(inet)) {
+      if (gchar* str = g_inet_address_to_string(ip_obj)) {
+        local_ip = str;
+        g_free(str);
+      }
+    }
+  }
+  g_object_unref(local_addr);
+  if (local_ip.empty() || local_port == 0) return;
+  const auto gw_it = gateways.find(local_ip);
+  if (gw_it == gateways.end()) return;
+
+  sockaddr_in dst{};
+  dst.sin_family = AF_INET;
+  dst.sin_port = htons(5351);
+  if (inet_pton(AF_INET, gw_it->second.c_str(), &dst.sin_addr) != 1) return;
+
+  // RFC 6886 UDP mapping request: ver=0, op=1 (UDP), reserved=0, internal/external port, 3600s lease.
+  const unsigned char req[12] = {
+      0, 1, 0, 0,
+      static_cast<unsigned char>((local_port >> 8) & 0xff),
+      static_cast<unsigned char>(local_port & 0xff),
+      static_cast<unsigned char>((local_port >> 8) & 0xff),
+      static_cast<unsigned char>(local_port & 0xff),
+      0, 0, 0x0e, 0x10};
+  const SOCKET fd = static_cast<SOCKET>(g_socket_get_fd(socket));
+  sendto(fd, reinterpret_cast<const char*>(req), sizeof(req), 0,
+         reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+#else
+  (void)socket;
+  (void)gateways;
+#endif
+}
+
+struct RelayDeferState {
+  bool has_direct = false;
+  bool flushed = false;
+  std::vector<std::string> relay_lines;
+  GSource* timer = nullptr;
+};
+
+std::mutex g_relay_defer_mutex;
+std::unordered_map<const IceAgent*, RelayDeferState> g_relay_defer_states;
+
+void CancelRelayDefer(const IceAgent* self) {
+  GSource* timer = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_relay_defer_mutex);
+    auto it = g_relay_defer_states.find(self);
+    if (it != g_relay_defer_states.end()) {
+      timer = it->second.timer;
+      g_relay_defer_states.erase(it);
+    }
+  }
+  if (timer) {
+    g_source_destroy(timer);
+    g_source_unref(timer);
+  }
+}
+
+gboolean OnRelayDeferTimerStatic(gpointer data);
+
+void ArmRelayDeferTimerLocked(const IceAgent* self, RelayDeferState& state, GMainContext* ctx) {
+  if (state.timer || !ctx) return;
+  GSource* src = g_timeout_source_new(550);
+  g_source_set_callback(src, OnRelayDeferTimerStatic, const_cast<IceAgent*>(self), nullptr);
+  g_source_attach(src, ctx);
+  state.timer = src;
+}
+
 void PreferUnscopedLocalAddresses(NiceAgent* agent) {
   // Signaled candidates do not identify the peer's local interface/zone.
-  // Exclude link-local IPv6, APIPA, Clash/Mihomo Meta TUN (198.18.0.0/15), and
-  // virtual/WSL adapters so STUN/ICE checks do not waste cycles on non-routable NICs.
+  // Exclude link-local IPv6, APIPA, Clash/Mihomo Meta TUN (198.18.0.0/15),
+  // virtual/WSL adapters, and excess temporary SLAAC IPv6 addresses (>2 per /64).
   GList* interfaces = nice_interfaces_get_local_ips(FALSE);
 #ifdef _WIN32
   const std::set<std::string> virtual_ips = VirtualAdapterIps();
 #endif
   std::vector<NiceAddress> addresses;
+  std::unordered_map<std::string, int> v6_prefix_counts;
   size_t excluded_count = 0;
   for (GList* item = interfaces; item; item = item->next) {
     const char* ip_text = static_cast<const char*>(item->data);
     NiceAddress address{};
     if (!ip_text || !nice_address_set_from_string(&address, ip_text)) continue;
     const std::string ip(ip_text);
-    const bool link_local_v6 =
-        nice_address_ip_version(&address) == 6 && nice_address_is_linklocal(&address);
+    const bool is_v6 = nice_address_ip_version(&address) == 6;
+    const bool link_local_v6 = is_v6 && nice_address_is_linklocal(&address);
     const bool apipa_v4 = ip.rfind("169.254.", 0) == 0;
     const bool benchmark_tun_v4 = ip.rfind("198.18.", 0) == 0 || ip.rfind("198.19.", 0) == 0;
 #ifdef _WIN32
@@ -541,18 +686,178 @@ void PreferUnscopedLocalAddresses(NiceAgent* agent) {
 #endif
     if (link_local_v6 || apipa_v4 || benchmark_tun_v4 || virtual_nic) {
       ++excluded_count;
-    } else {
-      addresses.push_back(address);
+      continue;
     }
+    if (is_v6) {
+      in6_addr raw6{};
+      if (inet_pton(AF_INET6, ip.c_str(), &raw6) == 1) {
+        std::string prefix(reinterpret_cast<const char*>(raw6.s6_addr), 8);
+        if (v6_prefix_counts[prefix] >= 2) {
+          ++excluded_count;
+          continue;
+        }
+        ++v6_prefix_counts[prefix];
+      }
+    }
+    addresses.push_back(address);
   }
   g_list_free_full(interfaces, g_free);
-  // Preserve existing gather behavior if all local candidates would be excluded.
   if (!excluded_count || addresses.empty()) return;
   for (auto& address : addresses) nice_agent_add_local_address(agent, &address);
-  LOG_INFO("ICE local address policy: excluded {} virtual/link-local addresses; retained {} addresses",
+  LOG_INFO("ICE local address policy: excluded {} virtual/link-local/excess-v6; retained {} addresses",
            excluded_count, addresses.size());
 }"""
     code = replace_once(code, old_local, new_local, "ice_agent.cpp local_addresses")
+    code = replace_once(code, "  destroyed_.store(false);",
+                        "  CancelRelayDefer(this);\n  destroyed_.store(false);",
+                        "ice_agent.cpp create_reset_defer")
+    code = replace_once(code, "  if (destroyed_.exchange(true)) {\n    return 0;\n  }",
+                        "  CancelRelayDefer(this);\n  if (destroyed_.exchange(true)) {\n    return 0;\n  }",
+                        "ice_agent.cpp destroy_cancel_defer")
+    code = replace_once(code, "\"upnp-timeout\", 3000u", "\"upnp-timeout\", 800u",
+                        "ice_agent.cpp upnp_timeout")
+    code = replace_once(code, "discovery timeout 3000 ms", "discovery timeout 800 ms",
+                        "ice_agent.cpp upnp_timeout_log")
+    old_remote_sdp = """  int ret = nice_agent_parse_remote_sdp(agent_, fingerprints->sdp.c_str());
+  if (ret >= 0) {
+    if (punch_remote_ufrag_.empty()) punch_remote_ufrag_ = remote_ufrag;
+    if (punch_remote_supported_) punch_negotiated_once_ = true;
+    ProbePredictedRemoteCandidates();
+    return 0;
+  }"""
+    new_remote_sdp = """  std::string filtered_sdp;
+  std::vector<std::string> deferred_relays;
+  bool sdp_has_direct = false;
+  const char* remote_sdp_cstr = fingerprints->sdp.c_str();
+  if (turn_mode_ == MiniRtcTurnDisabled ||
+      (turn_mode_ == MiniRtcTurnAutoUdpTcp && !direct_policy_.enabled())) {
+    const std::string& src = fingerprints->sdp;
+    filtered_sdp.reserve(src.size());
+    size_t pos = 0;
+    while (pos < src.size()) {
+      size_t next = src.find('\\n', pos);
+      size_t end = next == std::string::npos ? src.size() : next + 1;
+      std::string_view line(src.data() + pos, end - pos);
+      if (line.rfind("a=candidate:", 0) == 0) {
+        if (line.find(" typ relay") != std::string_view::npos) {
+          if (turn_mode_ == MiniRtcTurnAutoUdpTcp) {
+            std::string cand(line);
+            while (!cand.empty() && (cand.back() == '\\r' || cand.back() == '\\n'))
+              cand.pop_back();
+            deferred_relays.push_back(std::move(cand));
+          }
+          pos = end;
+          continue;
+        }
+        sdp_has_direct = true;
+      }
+      filtered_sdp.append(line);
+      pos = end;
+    }
+    remote_sdp_cstr = filtered_sdp.c_str();
+  }
+  int ret = nice_agent_parse_remote_sdp(agent_, remote_sdp_cstr);
+  if (ret >= 0) {
+    if (turn_mode_ == MiniRtcTurnAutoUdpTcp && !direct_policy_.enabled() &&
+        (sdp_has_direct || !deferred_relays.empty())) {
+      std::lock_guard<std::mutex> lock(g_relay_defer_mutex);
+      auto& st = g_relay_defer_states[this];
+      if (sdp_has_direct) st.has_direct = true;
+      if (!st.flushed && !deferred_relays.empty()) {
+        st.relay_lines.insert(st.relay_lines.end(),
+                              std::make_move_iterator(deferred_relays.begin()),
+                              std::make_move_iterator(deferred_relays.end()));
+        ArmRelayDeferTimerLocked(this, st, gcontext_.load());
+      }
+    }
+    if (punch_remote_ufrag_.empty()) punch_remote_ufrag_ = remote_ufrag;
+    if (punch_remote_supported_) punch_negotiated_once_ = true;
+    ProbePredictedRemoteCandidates();
+    return 0;
+  }"""
+    code = replace_once(code, old_remote_sdp, new_remote_sdp, "ice_agent.cpp filter_remote_sdp_relay")
+    old_remote_cand = """  if (candidate->component_id != NICE_COMPONENT_TYPE_RTP) {
+    LOG_WARN("Reject ICE candidate for unsupported component {}",
+             candidate->component_id);
+    nice_candidate_free(candidate);
+    return -1;
+  }
+
+  GSList* candidates = nullptr;"""
+    new_remote_cand = """  if (candidate->component_id != NICE_COMPONENT_TYPE_RTP) {
+    LOG_WARN("Reject ICE candidate for unsupported component {}",
+             candidate->component_id);
+    nice_candidate_free(candidate);
+    return -1;
+  }
+  if (candidate->type == NICE_CANDIDATE_TYPE_RELAYED &&
+      turn_mode_ == MiniRtcTurnDisabled) {
+    LOG_DEBUG("Ignoring remote relay candidate in direct-only mode");
+    nice_candidate_free(candidate);
+    return 0;
+  }
+  if (turn_mode_ == MiniRtcTurnAutoUdpTcp && !direct_policy_.enabled()) {
+    std::lock_guard<std::mutex> lock(g_relay_defer_mutex);
+    auto& st = g_relay_defer_states[this];
+    if (candidate->type == NICE_CANDIDATE_TYPE_RELAYED) {
+      if (!st.flushed) {
+        st.relay_lines.push_back(candidate_sdp);
+        ArmRelayDeferTimerLocked(this, st, gcontext_.load());
+        nice_candidate_free(candidate);
+        return 0;
+      }
+    } else {
+      st.has_direct = true;
+    }
+  }
+
+  GSList* candidates = nullptr;"""
+    code = replace_once(code, old_remote_cand, new_remote_cand, "ice_agent.cpp filter_remote_cand_relay")
+    old_gather_done = """  if (!nice_agent_peer_candidate_gathering_done(agent_, stream_id_)) {
+    LOG_ERROR("libnice rejected remote candidate-gathering-done");
+    return -1;
+  }
+
+  LOG_DEBUG("Remote ICE candidate gathering is complete");
+  return 0;
+}"""
+    new_gather_done = """  std::vector<std::string> immediate_relays;
+  GSource* timer_to_drop = nullptr;
+  if (turn_mode_ == MiniRtcTurnAutoUdpTcp && !direct_policy_.enabled()) {
+    std::lock_guard<std::mutex> lock(g_relay_defer_mutex);
+    auto it = g_relay_defer_states.find(this);
+    if (it != g_relay_defer_states.end() && !it->second.flushed &&
+        !it->second.has_direct && !it->second.relay_lines.empty()) {
+      it->second.flushed = true;
+      immediate_relays = std::move(it->second.relay_lines);
+      timer_to_drop = it->second.timer;
+      it->second.timer = nullptr;
+    }
+  }
+  if (timer_to_drop) {
+    g_source_destroy(timer_to_drop);
+    g_source_unref(timer_to_drop);
+  }
+  if (!immediate_relays.empty()) {
+    for (const auto& cand_sdp : immediate_relays) {
+      NiceCandidate* c = nice_agent_parse_remote_candidate_sdp(agent_, stream_id_, cand_sdp.c_str());
+      if (!c) continue;
+      GSList* list = g_slist_append(nullptr, c);
+      nice_agent_set_remote_candidates(agent_, stream_id_, c->component_id, list);
+      g_slist_free(list);
+      nice_candidate_free(c);
+    }
+  }
+
+  if (!nice_agent_peer_candidate_gathering_done(agent_, stream_id_)) {
+    LOG_ERROR("libnice rejected remote candidate-gathering-done");
+    return -1;
+  }
+
+  LOG_DEBUG("Remote ICE candidate gathering is complete");
+  return 0;
+}"""
+    code = replace_once(code, old_gather_done, new_gather_done, "ice_agent.cpp gather_done_flush")
     old_upgrade = """  if (has_upgrade_extension) {
     g_object_set(agent_.load(), "relay-upgrade-timeout", upgrade ? 30000u : 0u,
                  nullptr);
@@ -594,8 +899,67 @@ void PreferUnscopedLocalAddresses(NiceAgent* agent) {
       WSAIoctl(static_cast<SOCKET>(g_socket_get_fd(socket)), SIO_UDP_CONNRESET,
                &conn_reset, sizeof(conn_reset), nullptr, 0, &bytes_returned,
                nullptr, nullptr);
+      if (family == G_SOCKET_FAMILY_IPV4 &&
+          !direct_policy_.enabled() && !MiniRtcIsRelayOnly(turn_mode_)) {
+        const auto gateways = PhysicalIpv4Gateways();
+        SendNatPmpUdpMapping(socket, gateways);
+      }
 #endif"""
     code = replace_once(code, old_sock, new_sock, "ice_agent.cpp socket_tuning")
+    old_end = "}  // namespace minirtc"
+    new_end = """namespace {
+gboolean OnRelayDeferTimerStatic(gpointer data) {
+  auto* self = static_cast<IceAgent*>(data);
+  std::vector<std::string> relays;
+  {
+    std::lock_guard<std::mutex> lock(g_relay_defer_mutex);
+    auto it = g_relay_defer_states.find(self);
+    if (it == g_relay_defer_states.end()) return G_SOURCE_REMOVE;
+    if (it->second.timer) {
+      g_source_unref(it->second.timer);
+      it->second.timer = nullptr;
+    }
+    if (it->second.flushed) return G_SOURCE_REMOVE;
+    it->second.flushed = true;
+    relays = std::move(it->second.relay_lines);
+  }
+  if (relays.empty() || !self->nice_inited_ || self->destroyed_ ||
+      self->stream_id_ == 0) {
+    return G_SOURCE_REMOVE;
+  }
+  NiceAgent* agent = self->agent_.load();
+  if (!agent) return G_SOURCE_REMOVE;
+
+  const auto state =
+      nice_agent_get_component_state(agent, self->stream_id_, NICE_COMPONENT_TYPE_RTP);
+  NiceCandidate *local = nullptr, *remote = nullptr;
+  const bool already_direct =
+      (state == NICE_COMPONENT_STATE_CONNECTED || state == NICE_COMPONENT_STATE_READY) &&
+      nice_agent_get_selected_pair(agent, self->stream_id_, NICE_COMPONENT_TYPE_RTP,
+                                   &local, &remote) &&
+      local && remote &&
+      local->type != NICE_CANDIDATE_TYPE_RELAYED &&
+      remote->type != NICE_CANDIDATE_TYPE_RELAYED;
+  if (already_direct) {
+    LOG_DEBUG("Direct ICE connected within head-start window; skipping {} deferred relay candidates",
+              relays.size());
+    return G_SOURCE_REMOVE;
+  }
+
+  for (const auto& cand_sdp : relays) {
+    NiceCandidate* c = nice_agent_parse_remote_candidate_sdp(agent, self->stream_id_, cand_sdp.c_str());
+    if (!c) continue;
+    GSList* list = g_slist_append(nullptr, c);
+    nice_agent_set_remote_candidates(agent, self->stream_id_, c->component_id, list);
+    g_slist_free(list);
+    nice_candidate_free(c);
+  }
+  return G_SOURCE_REMOVE;
+}
+}  // namespace
+
+}  // namespace minirtc"""
+    code = replace_once(code, old_end, new_end, "ice_agent.cpp relay_defer_timer_impl")
     write_if_changed(output, code)
 
 

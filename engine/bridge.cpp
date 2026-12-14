@@ -1,3 +1,4 @@
+#include "route_classify.h"
 #include "video.h"
 
 #include <android/native_window_jni.h>
@@ -145,7 +146,12 @@ void network(const char* id, size_t length, MiniRtcTraversalMode mode,
         std::to_string(inbound.loss_rate) + "\t" +
         std::string(stats->video_decoder,
                     strnlen(stats->video_decoder, sizeof(stats->video_decoder)));
-    s.emit(Network, mode, rtt, stats->srtp_active,
+    const int emitted_mode =
+        mode == MiniRtcTraversalP2P
+            ? static_cast<int>(sailframe::classify_direct_route(stats->local_endpoint,
+                                                                stats->remote_endpoint))
+            : static_cast<int>(mode);
+    s.emit(Network, emitted_mode, rtt, stats->srtp_active,
            detail);
 }
 
@@ -220,7 +226,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
 
 extern "C" JNIEXPORT jlong JNICALL LINK(nOpen)(
     JNIEnv* env, jobject link, jstring host, jint port, jstring identity,
-    jstring roots, jstring target, jint quality, jint fps, jboolean forceRelay) {
+    jstring roots, jstring target, jint quality, jint fps, jint routeMode) {
     try {
         auto cls = env->GetObjectClass(link);
         auto event = env->GetMethodID(cls, "onNative", "(IIII[B)V");
@@ -239,7 +245,9 @@ extern "C" JNIEXPORT jlong JNICALL LINK(nOpen)(
         std::memcpy(params.signal_server_ip, address.c_str(), address.size() + 1);
         params.signal_server_port = port;
         params.enable_srtp = true;
-        params.turn_mode = forceRelay ? MiniRtcTurnForceUdpTcp : MiniRtcTurnDisabled;
+        params.turn_mode = routeMode == 2 ? MiniRtcTurnForceUdpTcp
+                         : routeMode == 1 ? MiniRtcTurnDisabled
+                                          : MiniRtcTurnAutoUdpTcp;
         params.hardware_acceleration = true;
         params.video_content_type = MiniRtcVideoContentType::ScreenContent;
         params.video_quality = static_cast<MiniRtcVideoQuality>(quality);

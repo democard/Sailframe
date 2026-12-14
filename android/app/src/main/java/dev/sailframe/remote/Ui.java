@@ -21,7 +21,7 @@ final class Ui {
                      GOLD_INK = 0xff183137,
                      LIGHT_BG = 0xffffffff, LIGHT_WASH = 0xfff3f3f3, LIGHT_LINE = 0xffdedede,
                      LIGHT_INK = 0xff202020, LIGHT_NOTE = 0xff606060, LIGHT_MUTED = 0xff757575,
-                     GREEN = 0xff5fd1a5, AMBER = 0xfff6d99a, RED = 0xfffca5a5;
+                     GREEN = 0xff5fd1a5, CYAN = 0xff67d4ff, AMBER = 0xfff6d99a, RED = 0xfffca5a5;
     final Activity context;
 
     Ui(Activity activity) {

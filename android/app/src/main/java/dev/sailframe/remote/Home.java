@@ -20,7 +20,7 @@ final class Home extends FrameLayout {
     private final EditText deviceId, password;
     private final ImageView eye;
     private final Harbor harbor;
-    private final TextView alert, endpoint, recent, routeDirect, routeRelay;
+    private final TextView alert, endpoint, recent, routeAuto, routeDirect, routeRelay;
     private final LinearLayout recentBar, server, routeRow;
     private final FrameLayout center;
     private LinearLayout.LayoutParams deviceSpacing, connectSpacing;
@@ -31,7 +31,7 @@ final class Home extends FrameLayout {
     private final CheckBox remember;
     private int top, left, right, bottom;
     private boolean visiblePassword, rememberNew = true;
-    private Boolean renderedRelay;
+    private Integer renderedRouteMode;
 
     private void reveal() {
         View focused = findFocus();
@@ -53,6 +53,7 @@ final class Home extends FrameLayout {
         center = new FrameLayout(app);
         server = ui.row();
         routeRow = ui.row();
+        routeAuto = ui.text("自动", 13, NOTE, false, false);
         routeDirect = ui.text("直连", 13, NOTE, false, false);
         routeRelay = ui.text("中继", 13, NOTE, false, false);
         brand = ui.row();
@@ -140,38 +141,52 @@ final class Home extends FrameLayout {
         segment.setBackground(ui.tile(WASH, 11, 0x3ce1fff1));
         int pad = ui.dp(3);
         segment.setPadding(pad, pad, pad, pad);
+        routeAuto.setGravity(Gravity.CENTER);
+        routeAuto.setPadding(ui.dp(12), 0, ui.dp(12), 0);
         routeDirect.setGravity(Gravity.CENTER);
-        routeDirect.setPadding(ui.dp(14), 0, ui.dp(14), 0);
+        routeDirect.setPadding(ui.dp(12), 0, ui.dp(12), 0);
         routeRelay.setGravity(Gravity.CENTER);
-        routeRelay.setPadding(ui.dp(14), 0, ui.dp(14), 0);
-        ui.add(segment, routeDirect, WRAP_CONTENT, MATCH_PARENT, 0);
+        routeRelay.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+        ui.add(segment, routeAuto, WRAP_CONTENT, MATCH_PARENT, 0);
+        ui.add(segment, routeDirect, WRAP_CONTENT, MATCH_PARENT, 2);
         ui.add(segment, routeRelay, WRAP_CONTENT, MATCH_PARENT, 2);
         ui.add(routeRow, segment, WRAP_CONTENT, 34, 8);
         routeRow.setPadding(ui.dp(2), 0, ui.dp(2), 0);
         ui.add(form, routeRow, MATCH_PARENT, 42, 8);
     }
 
-    private void selectRoute(boolean relay) {
-        if (prefs.relay() == relay) return;
-        prefs.relay(relay);
+    private void selectRoute(int mode) {
+        int normalized = RouteMode.normalize(mode);
+        if (prefs.routeMode() == normalized) return;
+        prefs.routeMode(normalized);
         updateRouteMode();
     }
 
     private void updateRouteMode() {
-        boolean relay = prefs.relay();
-        if (renderedRelay != null && renderedRelay == relay) return;
-        renderedRelay = relay;
-        routeDirect.setTextColor(relay ? NOTE : GREEN);
-        routeDirect.setTypeface(Typeface.create("sans-serif", relay ? Typeface.NORMAL : Typeface.BOLD));
-        ui.tapDrawable(routeDirect, "优先直连",
-                ui.tile(relay ? 0 : 0x305fd1a5, 8, relay ? 0 : 0x885fd1a5), 8,
-                relay ? 0x20ffffff : 0x28ffffff, () -> selectRoute(false));
+        int mode = prefs.routeMode();
+        if (renderedRouteMode != null && renderedRouteMode == mode) return;
+        renderedRouteMode = mode;
 
+        boolean auto = mode == RouteMode.AUTO;
+        routeAuto.setTextColor(auto ? WHITE : NOTE);
+        routeAuto.setTypeface(Typeface.create("sans-serif", auto ? Typeface.BOLD : Typeface.NORMAL));
+        ui.tapDrawable(routeAuto, "自动优先直连",
+                ui.tile(auto ? 0x2ee2eef4 : 0, 8, auto ? 0x78e2eef4 : 0), 8,
+                auto ? 0x28ffffff : 0x20ffffff, () -> selectRoute(RouteMode.AUTO));
+
+        boolean direct = mode == RouteMode.DIRECT;
+        routeDirect.setTextColor(direct ? GREEN : NOTE);
+        routeDirect.setTypeface(Typeface.create("sans-serif", direct ? Typeface.BOLD : Typeface.NORMAL));
+        ui.tapDrawable(routeDirect, "仅直连",
+                ui.tile(direct ? 0x305fd1a5 : 0, 8, direct ? 0x885fd1a5 : 0), 8,
+                direct ? 0x28ffffff : 0x20ffffff, () -> selectRoute(RouteMode.DIRECT));
+
+        boolean relay = mode == RouteMode.RELAY;
         routeRelay.setTextColor(relay ? AMBER : NOTE);
         routeRelay.setTypeface(Typeface.create("sans-serif", relay ? Typeface.BOLD : Typeface.NORMAL));
         ui.tapDrawable(routeRelay, "强制中继",
                 ui.tile(relay ? 0x36f6d99a : 0, 8, relay ? 0x88f6d99a : 0), 8,
-                relay ? 0x28ffffff : 0x20ffffff, () -> selectRoute(true));
+                relay ? 0x28ffffff : 0x20ffffff, () -> selectRoute(RouteMode.RELAY));
     }
 
     private void buildDeviceInput() {

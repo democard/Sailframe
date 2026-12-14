@@ -2,6 +2,7 @@
 #include "host/protocol.h"
 #include "host/reconnect.h"
 #include "host/room.h"
+#include "host/route_classify.h"
 #include "host/trust.h"
 #include <bcrypt.h>
 #include <wincrypt.h>
@@ -318,6 +319,28 @@ void reconnect_policy() {
     check(format_retry_message(L"", 0, 0) == L"1 秒后自动重连（第 1 次）",
           "format retry message clamps bounds");
 }
+
+void route_classification() {
+    check(classify_direct_route("", "") == DirectRouteTier::Generic, "empty endpoint defaults to generic");
+    check(classify_direct_route("192.168.1.5:5000", "192.168.1.20:6000") == DirectRouteTier::Lan,
+          "rfc1918 class C classifies as LAN");
+    check(classify_direct_route("10.0.0.2:1234", "172.16.8.9:4321") == DirectRouteTier::Lan,
+          "rfc1918 class A/B classifies as LAN");
+    check(classify_direct_route("192.168.1.5:5000", "203.0.113.10:3478") == DirectRouteTier::WanP2p,
+          "public IPv4 classifies as WAN P2P");
+    check(classify_direct_route("192.168.1.5:5000", "198.18.0.2:3478") == DirectRouteTier::WanP2p,
+          "fake-ip TUN range never classified as LAN");
+    check(classify_direct_route("192.168.1.5:5000", "100.64.0.10:3478") == DirectRouteTier::WanP2p,
+          "CGNAT overlay never classified as LAN");
+    check(classify_direct_route("[2409:8a20:100:1::2]:5000", "[2409:8a20:100:1::9]:6000") == DirectRouteTier::Lan,
+          "same /64 global IPv6 classifies as LAN");
+    check(classify_direct_route("[2409:8a20:100:1::2]:5000", "[240e:390:200:2::9]:6000") == DirectRouteTier::WanP2p,
+          "different /64 global IPv6 classifies as WAN P2P");
+    check(classify_direct_route("[fd00::1]:5000", "[fd00::2]:6000") == DirectRouteTier::Lan,
+          "LAN ULA IPv6 classifies as LAN");
+    check(classify_direct_route("[fd7a:115c:a1e0::1]:5000", "[fd7a:115c:a1e0::2]:6000") == DirectRouteTier::WanP2p,
+          "Tailscale ULA classifies as WAN P2P");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -332,6 +355,7 @@ int main(int argc, char** argv) {
         identity();
         consent();
         reconnect_policy();
+        route_classification();
         for (const auto& profile : builtin_server_profiles())
             check(configure_trust(profile), "invalid server CA policy");
         ServerProfile system_ca = make_server_profile(

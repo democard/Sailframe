@@ -342,12 +342,14 @@ void Panel::paint(Graphics& g) const {
     case Phase::request: pill(g, left, 86, L"新请求", theme::amber, theme::amber_text, theme::amber_bg, theme::amber_rim); break;
     case Phase::active: {
         const bool relay = view.route == L"中继";
+        const bool p2p = view.route == L"P2P";
         std::wstring text = view.route.empty() ? L"已连接" : view.route;
         if (active_seconds >= 0) text += L" · " + format_elapsed(active_seconds);
-        pill(g, left, 86, text, relay ? theme::amber : theme::mint,
-             relay ? theme::amber_text : theme::mint_text,
-             relay ? theme::amber_bg : theme::mint_bg,
-             relay ? theme::amber_rim : theme::mint_rim);
+        pill(g, left, 86, text,
+             relay ? theme::amber : (p2p ? 0xff67d4ff : theme::mint),
+             relay ? theme::amber_text : (p2p ? 0xffe0f2fe : theme::mint_text),
+             relay ? theme::amber_bg : (p2p ? 0x48082233 : theme::mint_bg),
+             relay ? theme::amber_rim : (p2p ? 0x487dd3fc : theme::mint_rim));
         break;
     }
     case Phase::starting: pill(g, left, 86, L"连接中", theme::mint, theme::mint_text, theme::mint_bg, theme::mint_rim); break;
@@ -378,7 +380,9 @@ void Panel::paint(Graphics& g) const {
         const auto delay = view.rtt < 0 ? L"—" : std::to_wstring(view.rtt) + L" ms";
         const auto rate = view.fps < 1 ? L"—" : std::to_wstring(view.fps) + L" FPS";
         const ARGB route_color = view.route == L"中继" ? theme::amber
-                               : (view.route == L"直连" ? theme::mint : theme::white);
+                               : view.route == L"P2P" ? 0xff67d4ff
+                               : (view.route == L"局域网" || view.route == L"直连") ? theme::mint
+                               : theme::white;
         const ARGB delay_color = view.rtt < 0 ? theme::white
                                : (view.rtt < 30 ? theme::mint : (view.rtt < 80 ? theme::amber : theme::coral));
         auto stat = [&](int x, const wchar_t* name, const std::wstring& value, ARGB value_color) {

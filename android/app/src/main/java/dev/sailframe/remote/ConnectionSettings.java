@@ -141,8 +141,15 @@ final class ConnectionSettings {
         return VideoPreference.normalize(store.getInt("video_preference", VideoPreference.DEFAULT));
     }
 
+    int routeMode() {
+        if (store.contains("route_mode")) {
+            return RouteMode.normalize(store.getInt("route_mode", RouteMode.AUTO));
+        }
+        return store.getBoolean("relay", false) ? RouteMode.RELAY : RouteMode.AUTO;
+    }
+
     boolean relay() {
-        return store.getBoolean("relay", false);
+        return routeMode() == RouteMode.RELAY;
     }
 
     boolean tabletFn() {
@@ -176,8 +183,15 @@ final class ConnectionSettings {
                 .putInt("video_preference", preference).apply();
     }
 
+    void routeMode(int mode) {
+        int normalized = RouteMode.normalize(mode);
+        store.edit().putInt("route_mode", normalized)
+                .putBoolean("relay", normalized == RouteMode.RELAY)
+                .apply();
+    }
+
     void relay(boolean enabled) {
-        store.edit().putBoolean("relay", enabled).apply();
+        routeMode(enabled ? RouteMode.RELAY : RouteMode.AUTO);
     }
 
     void tabletFn(boolean enabled) {

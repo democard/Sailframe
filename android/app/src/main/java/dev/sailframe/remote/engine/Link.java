@@ -7,6 +7,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 import dev.sailframe.remote.FrameLimit;
+import dev.sailframe.remote.RouteMode;
 import dev.sailframe.remote.ServerProfile;
 import dev.sailframe.remote.VideoPreference;
 import dev.sailframe.remote.input.TouchFrame;
@@ -88,7 +89,7 @@ public final class Link implements AutoCloseable {
     private JSONObject earlyInfo;
     private CursorState lastCursor;
     private int quality, fps, preference = VideoPreference.DEFAULT, requestedCapture, rtt = -1;
-    private boolean forceRelay;
+    private int routeMode = RouteMode.AUTO;
     private long request, sampleStart;
     private String path = "", codec = "";
     private ScheduledFuture<?> deadline, approvalDeadline, refresh, ticker, videoDeadline;
@@ -120,18 +121,25 @@ public final class Link implements AutoCloseable {
 
     public void connectWith(ServerProfile profile, String deviceId, Login login,
                             int quality, int fps, int preference, boolean forceRelay) {
+        connectWith(profile, deviceId, login, quality, fps, preference,
+                forceRelay ? RouteMode.RELAY : RouteMode.AUTO);
+    }
+
+    public void connectWith(ServerProfile profile, String deviceId, Login login,
+                            int quality, int fps, int preference, int routeMode) {
         if (profile == null) throw new IllegalArgumentException("Missing server profile");
         connectWith(profile.host, profile.port, profile, deviceId, login, quality, fps,
-                preference, forceRelay);
+                preference, routeMode);
     }
 
     public void connectWith(String host, int port, String deviceId, Login login,
                             int quality, int fps, int preference, boolean forceRelay) {
-        connectWith(host, port, null, deviceId, login, quality, fps, preference, forceRelay);
+        connectWith(host, port, null, deviceId, login, quality, fps, preference,
+                forceRelay ? RouteMode.RELAY : RouteMode.AUTO);
     }
 
     private void connectWith(String host, int port, ServerProfile profile, String deviceId,
-                             Login login, int quality, int fps, int preference, boolean forceRelay) {
+                             Login login, int quality, int fps, int preference, int routeMode) {
         if (!started.compareAndSet(false, true)) return;
         execute(() -> {
             if (host == null || host.isEmpty() || host.length() > 255 ||
@@ -152,7 +160,7 @@ public final class Link implements AutoCloseable {
             this.quality = quality;
             this.fps = fps;
             this.preference = preference;
-            this.forceRelay = forceRelay;
+            this.routeMode = RouteMode.normalize(routeMode);
             target = deviceId;
             stage("正在连接信令服务器");
             try {
@@ -164,7 +172,8 @@ public final class Link implements AutoCloseable {
                         : SignalTrust.export(context, profile);
                 if (closed.get()) return;
                 if (!prepareLogin(login, host, port)) return;
-                handle = nOpen(host, port, identity, roots, target, quality, FrameLimit.request(fps), forceRelay);
+                handle = nOpen(host, port, identity, roots, target, quality,
+                        FrameLimit.request(fps), this.routeMode);
                 if (handle == 0) {
                     fail("连接引擎初始化失败，请检查服务器地址");
                     return;
@@ -617,7 +626,11 @@ public final class Link implements AutoCloseable {
             if (status == 6 && usingSavedAccess) uiRejectedAccess();
             fail(switch (status) {
                 case 3 -> "远程连接已断开";
-                case 4 -> forceRelay ? "中继连接失败，请检查网络或服务器设置" : "直连失败，请切换为中继后重试";
+                case 4 -> switch (routeMode) {
+                    case RouteMode.RELAY -> "中继连接失败，请检查网络或服务器设置";
+                    case RouteMode.DIRECT -> "直连失败，请切换为自动或中继后重试";
+                    default -> "无法建立连接，请检查网络或服务器设置";
+                };
                 case 5 -> "电脑端已结束连接";
                 case 6 -> "远端密码错误";
                 case 7 -> "找不到该设备 ID";
@@ -636,7 +649,9 @@ public final class Link implements AutoCloseable {
         }
         encrypted = secure;
         if (mode == 0) path = "直连";
-        if (mode == 1) path = "中继";
+        else if (mode == 1) path = "中继";
+        else if (mode == 3) path = "局域网";
+        else if (mode == 4) path = "P2P";
         if (rtt >= 0 || !connected) this.rtt = rtt;
         NetworkStats stats = NetworkStats.parse(details);
         if (!stats.decoder.isEmpty()) codec = stats.decoder;
@@ -878,7 +893,7 @@ public final class Link implements AutoCloseable {
     }
 
     private native long nOpen(String host, int port, String identity, String roots, String target,
-                              int quality, int fps, boolean forceRelay);
+                              int quality, int fps, int routeMode);
     private static native boolean nController(long handle, String localId);
     private static native boolean nJoin(long handle, byte[] password);
     private static native boolean nWindow(long handle, Surface output, int generation);

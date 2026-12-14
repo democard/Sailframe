@@ -44,7 +44,8 @@ final class SessionHud extends LinearLayout {
 
     void update(String route, int presentedFps, int latencyMs, long inboundVideoBps) {
         GradientDrawable dotBg = (GradientDrawable) dot.getBackground();
-        if ("直连".equals(route)) dotBg.setColor(GREEN);
+        if ("局域网".equals(route) || "直连".equals(route)) dotBg.setColor(GREEN);
+        else if ("P2P".equals(route)) dotBg.setColor(CYAN);
         else if ("中继".equals(route)) dotBg.setColor(AMBER);
         else dotBg.setColor(0x99ffffff);
 

@@ -135,7 +135,11 @@ void Room::network(std::string_view local, std::string_view remote,
     }
     const auto ms = stats.rtt_ms;
     int delay = ms >= 0 && ms < 1e7 ? int(std::lround(ms)) : -1;
-    Event event{Event::path, std::string(remote), {}, {}, true, mode, delay};
+    Event event{Event::path, std::string(remote), {}, {}, true, mode,
+                mode == MiniRtcTraversalP2P
+                    ? classify_direct_route(stats.local_endpoint, stats.remote_endpoint)
+                    : DirectRouteTier::Generic,
+                delay};
     event.rtt_ms = stats.rtt_ms;
     event.video_bitrate_bps = stats.video_outbound_stats.bitrate;
     event.video_rtp_packets = stats.video_outbound_stats.rtp_packet_count;

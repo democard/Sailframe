@@ -11,14 +11,15 @@ import android.widget.Switch;
 import android.widget.TextView;
 import java.util.Locale;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 /** Live measurements supplied by the current peer and video surface. */
 final class NetworkPanel {
     private final TextView route, delay, resolution, decoded, presented, refresh, decoder;
     private final TextView receiveRate, receivePackets, receiveLoss;
 
-    NetworkPanel(Ui ui, LinearLayout body, boolean relayMode, boolean hudEnabled,
-                 Consumer<Boolean> onRouteModeChange, Consumer<Boolean> onHudToggle) {
+    NetworkPanel(Ui ui, LinearLayout body, int routeMode, boolean hudEnabled,
+                 IntConsumer onRouteModeChange, Consumer<Boolean> onHudToggle) {
         route = row(ui, body, "连接方式");
         delay = row(ui, body, "往返延迟");
         resolution = row(ui, body, "画面分辨率");
@@ -41,36 +42,37 @@ final class NetworkPanel {
         segment.setBackground(ui.tile(LIGHT_WASH, 10, LIGHT_LINE));
         int pad = ui.dp(2);
         segment.setPadding(pad, pad, pad, pad);
+        TextView autoBtn = ui.text("自动", 13, LIGHT_NOTE, false, false);
         TextView directBtn = ui.text("直连", 13, LIGHT_NOTE, false, false);
         TextView relayBtn = ui.text("中继", 13, LIGHT_NOTE, false, false);
-        directBtn.setGravity(Gravity.CENTER);
-        directBtn.setPadding(ui.dp(12), 0, ui.dp(12), 0);
-        relayBtn.setGravity(Gravity.CENTER);
-        relayBtn.setPadding(ui.dp(12), 0, ui.dp(12), 0);
-        ui.add(segment, directBtn, WRAP_CONTENT, MATCH_PARENT, 0);
+        for (TextView btn : new TextView[] {autoBtn, directBtn, relayBtn}) {
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(ui.dp(10), 0, ui.dp(10), 0);
+        }
+        ui.add(segment, autoBtn, WRAP_CONTENT, MATCH_PARENT, 0);
+        ui.add(segment, directBtn, WRAP_CONTENT, MATCH_PARENT, 2);
         ui.add(segment, relayBtn, WRAP_CONTENT, MATCH_PARENT, 2);
         ui.add(modeRow, segment, WRAP_CONTENT, 32, 8);
         ui.add(body, modeRow, MATCH_PARENT, WRAP_CONTENT, 6);
 
-        final boolean[] currentRelay = {relayMode};
+        final int[] currentMode = {RouteMode.normalize(routeMode)};
         Runnable[] syncSegment = new Runnable[1];
         syncSegment[0] = () -> {
-            boolean relay = currentRelay[0];
-            directBtn.setTextColor(relay ? LIGHT_NOTE : LIGHT_BG);
-            directBtn.setTypeface(Typeface.create("sans-serif", relay ? Typeface.NORMAL : Typeface.BOLD));
-            ui.lightTap(directBtn, "直连", relay ? 0 : LIGHT_INK, 8, () -> {
-                currentRelay[0] = false;
-                syncSegment[0].run();
-                onRouteModeChange.accept(false);
-            });
-
-            relayBtn.setTextColor(relay ? LIGHT_BG : LIGHT_NOTE);
-            relayBtn.setTypeface(Typeface.create("sans-serif", relay ? Typeface.BOLD : Typeface.NORMAL));
-            ui.lightTap(relayBtn, "中继", relay ? LIGHT_INK : 0, 8, () -> {
-                currentRelay[0] = true;
-                syncSegment[0].run();
-                onRouteModeChange.accept(true);
-            });
+            int mode = currentMode[0];
+            TextView[] btns = {autoBtn, directBtn, relayBtn};
+            int[] modes = {RouteMode.AUTO, RouteMode.DIRECT, RouteMode.RELAY};
+            String[] labels = {"自动", "直连", "中继"};
+            for (int i = 0; i < 3; ++i) {
+                boolean active = mode == modes[i];
+                final int target = modes[i];
+                btns[i].setTextColor(active ? LIGHT_BG : LIGHT_NOTE);
+                btns[i].setTypeface(Typeface.create("sans-serif", active ? Typeface.BOLD : Typeface.NORMAL));
+                ui.lightTap(btns[i], labels[i], active ? LIGHT_INK : 0, 8, () -> {
+                    currentMode[0] = target;
+                    syncSegment[0].run();
+                    onRouteModeChange.accept(target);
+                });
+            }
         };
         syncSegment[0].run();
 
