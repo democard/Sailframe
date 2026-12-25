@@ -18,6 +18,7 @@ struct Slot {
 enum class Result { submitted, idle, busy };
 struct Counts {
     std::uint64_t submitted{}, idle{}, busy{}, skipped{};
+    std::uint64_t near_deadlines{}; // Callback finished in the next slot's tolerance window.
 };
 
 class FramePump final {

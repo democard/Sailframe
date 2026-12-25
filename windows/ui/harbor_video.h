@@ -8,7 +8,7 @@ struct IMFByteStream;
 struct IMFSourceReader;
 
 namespace sailframe::ui {
-// Decodes embedded H.264 Harbor loop MP4 in-memory via Windows Media Foundation
+// Decodes embedded H.264 Moon Tide loop MP4 in-memory via Windows Media Foundation
 // into an opaque top-down BGRX pixel buffer, looping seamlessly without temp files.
 class HarborVideo {
 public:
@@ -19,6 +19,7 @@ public:
 
     bool open(HINSTANCE instance);
     bool next_frame();
+    void close();
     bool ready() const { return ready_; }
     const uint8_t* pixels() const { return pixels_.data(); }
     int frame_width() const { return int(width_); }

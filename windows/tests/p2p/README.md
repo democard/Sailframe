@@ -10,12 +10,12 @@ Run from PowerShell with the installed Windows x64 SDK and matching local
 xmake headers:
 
 ```powershell
-cmake -S windows\tests\p2p `
-  -B build\p2p-audit `
+cmake -S windows/tests/p2p `
+  -B build-p2p-audit `
   -G "Visual Studio 17 2022" -A x64 `
-  -DSAILFRAME_RTC_SDK=windows\sdk\build\install
-cmake --build build\p2p-audit --config Release
-ctest --test-dir build\p2p-audit -C Release --output-on-failure
+  -DSAILFRAME_RTC_SDK=<minirtc-windows-sdk>
+cmake --build build-p2p-audit --config Release
+ctest --test-dir build-p2p-audit -C Release --output-on-failure
 ```
 
 ## What the checks establish

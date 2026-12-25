@@ -2,7 +2,7 @@ package dev.sailframe.remote;
 
 /**
  * Outgoing ICE route preference selected by the controller:
- * - {@link #AUTO}: direct-first with 550 ms head-start, falling back to TURN relay when needed.
+ * - {@link #AUTO}: try direct only, then reopen in relay mode on direct ICE failure or timeout.
  * - {@link #DIRECT}: strict direct/P2P only (blocks relay candidates).
  * - {@link #RELAY}: force TURN relay only.
  */

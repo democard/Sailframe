@@ -1,10 +1,15 @@
 #include "screen.h"
 #include "frame_pump.h"
+#include "host/network_guard.h"
 #include "nv12.h"
 #include "latest_frame.h"
+#include "wgc_capture.h"
 
 #include <dxgi1_2.h>
+#include <atomic>
 #include <chrono>
+#include <future>
+#include <stdexcept>
 #include <thread>
 
 namespace sailframe {
@@ -19,11 +24,19 @@ struct PhysicalCoordinates {
 };
 
 struct Monitor {
-    struct Sample { bool changed{}; Tick present{}; media::Nv12::Update converted = media::Nv12::Update::busy; };
+    struct Sample {
+        bool changed{};
+        Tick present{};
+        media::Nv12::Update converted = media::Nv12::Update::busy;
+        bool mouse_state_valid{};
+        bool cursor_embedded{};
+    };
     RECT bounds{};
+    HMONITOR hmonitor{};
     ComPtr<ID3D11Device> device;
     ComPtr<IDXGIOutput1> primary;
     ComPtr<IDXGIOutputDuplication> duplication;
+    std::unique_ptr<media::WgcCapture> wgc;
     DXGI_OUTDUPL_DESC mode{};
 
     Monitor() {
@@ -46,13 +59,23 @@ struct Monitor {
                 bounds = desc.DesktopCoordinates;
                 if (!desc.AttachedToDesktop || bounds.left || bounds.top) continue;
 
+                hmonitor = desc.Monitor;
+                mode.Rotation = desc.Rotation;
                 check(output.As(&primary), "Primary display");
                 check(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                                         D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
                                         D3D11_SDK_VERSION, &device, nullptr, nullptr),
                       "Desktop device");
-                check(primary->DuplicateOutput(device.Get(), &duplication), "DuplicateOutput");
-                duplication->GetDesc(&mode);
+                const UINT width = static_cast<UINT>(bounds.right - bounds.left);
+                const UINT height = static_cast<UINT>(bounds.bottom - bounds.top);
+                wgc = media::WgcCapture::create(device.Get(), hmonitor, width, height);
+                if (wgc) {
+                    // WGC is already in the monitor's displayed orientation.
+                    mode.Rotation = DXGI_MODE_ROTATION_IDENTITY;
+                } else {
+                    check(primary->DuplicateOutput(device.Get(), &duplication), "DuplicateOutput");
+                    duplication->GetDesc(&mode);
+                }
                 return;
             }
         }
@@ -68,6 +91,12 @@ struct Monitor {
     }
 
     Sample sample(media::Nv12& frames) {
+        if (wgc) {
+            Sample result{};
+            result.mouse_state_valid = true;
+            result.changed = wgc->update_latest(frames, result.converted, result.present);
+            return result;
+        }
         DXGI_OUTDUPL_FRAME_INFO info{};
         ComPtr<IDXGIResource> resource;
         // FramePump already paces capture. Never block a scheduled send while
@@ -76,6 +105,8 @@ struct Monitor {
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) return {};
         check(hr, "AcquireNextFrame");
 
+        const bool mouse_valid = info.LastMouseUpdateTime.QuadPart != 0;
+        const bool embedded = mouse_valid && info.PointerPosition.Visible == FALSE;
         // A pointer update alone does not establish a valid initial image.
         // Finish all reads of the DXGI surface before returning to the host.
         bool changed = info.LastPresentTime.QuadPart != 0;
@@ -91,7 +122,7 @@ struct Monitor {
             throw;
         }
         check(duplication->ReleaseFrame(), "ReleaseFrame");
-        return {changed, info.LastPresentTime.QuadPart, converted};
+        return {changed, info.LastPresentTime.QuadPart, converted, mouse_valid, embedded};
     }
 };
 } // namespace
@@ -99,17 +130,21 @@ struct Monitor {
 struct Screen::Impl {
     FramePump pump;
     RECT bounds{};
+    std::atomic_bool cursor_embedded{false};
     std::thread worker;
 
     explicit Impl(int fps) : pump(fps) {}
 
     void run(Monitor& display, const Submit& submit, const Report& report) {
+        MmcssThreadGuard mmcss(L"Games");
         PhysicalCoordinates physical;
         media::Nv12 frames(*display.device.Get(), bounds.right - bounds.left,
                            bounds.bottom - bounds.top, display.mode.Rotation);
         auto hz = clock_frequency();
-        Tick started = clock_now(), next_check = started + hz;
+        const double present_hz = display.wgc ? 10'000'000.0 : static_cast<double>(hz);
+        Tick next_check = clock_now() + hz;
         media::LatestFrame latest;
+        media::CaptureStall stall(5 * hz);
         Tick last_present = 0;
         int target_fps = 0;
         std::uint64_t new_dxgi_frames = 0;
@@ -127,45 +162,51 @@ struct Screen::Impl {
                 display.check_output();
                 next_check = slot.started + hz;
             }
-            // Leave changes pending in DXGI while all textures are retained.
-            bool ready = frames.available();
-            if (!ready) {
-                if (slot.started - started > 5 * hz)
+            const auto blocked = [&](Result result) {
+                if (stall.blocked(slot.started))
                     throw std::runtime_error("Desktop capture stalled");
-                return Result::busy;
-            }
+                return result;
+            };
+            // Leave changes pending while all textures are retained.
+            if (!frames.available()) return blocked(Result::busy);
             Monitor::Sample sample = display.sample(frames);
-            media::Nv12::Update updated =
-                sample.changed ? sample.converted : media::Nv12::Update::busy;
+            if (sample.mouse_state_valid) {
+                cursor_embedded.store(sample.cursor_embedded, std::memory_order_relaxed);
+            }
+            bool updated = sample.changed;
             if (sample.changed) {
-                // Count a fresh DXGI-presented desktop frame independently of
-                // the requested capture rate and MiniRTC admission.
+                // Capture-source updates, not unique pixels or encoded frames.
                 ++new_dxgi_frames;
                 if (last_present && sample.present > last_present) {
                     cadence_sum_ms += 1000.0 * static_cast<double>(sample.present - last_present) /
-                                      static_cast<double>(hz);
+                                      present_hz;
                     ++cadence_samples;
                 }
                 last_present = sample.present;
+            } else if (const auto retry = frames.retry_pending()) {
+                // A retry is a conversion, not another desktop present.
+                if (*retry == media::Nv12::Update::busy) return blocked(Result::busy);
+                updated = true;
             }
-            if (sample.changed && updated == media::Nv12::Update::busy)
-                return Result::busy;
+            if (sample.changed && sample.converted == media::Nv12::Update::busy)
+                return blocked(Result::busy);
             // A desktop update replaces the cached image; unchanged slots still
             // submit that immutable image at the requested rate. This keeps
             // video wallpapers and sudden motion from restarting at a low rate.
-            if (latest.observe(sample.changed)) {
+            if (latest.observe(updated)) {
                 submit(frames.frame());
+                stall.submitted();
                 return Result::submitted;
             }
-            if (slot.started - started > 5 * hz)
-                throw std::runtime_error("Desktop capture stalled");
-            return Result::idle;
+            return blocked(Result::idle);
         }, [&](const Counts& counts, Tick elapsed) {
             if (!report) return;
             const double seconds = static_cast<double>(elapsed) / static_cast<double>(hz);
             if (seconds <= 0) return;
             const auto n = frames.stats();
             CaptureReport current{};
+            current.backend = display.wgc ? Backend::wgc : Backend::dxgi;
+            current.cadence_samples = cadence_samples;
             current.interval_ms = seconds * 1000.0;
             current.target_fps = target_fps;
             current.slots = delta(counts.submitted + counts.idle + counts.busy,
@@ -173,6 +214,7 @@ struct Screen::Impl {
             current.idle_slots = delta(counts.idle, previous_counts.idle);
             current.busy_slots = delta(counts.busy, previous_counts.busy);
             current.skipped_slots = delta(counts.skipped, previous_counts.skipped);
+            current.near_deadlines = delta(counts.near_deadlines, previous_counts.near_deadlines);
             current.new_dxgi_frames = delta(new_dxgi_frames, previous_new_dxgi_frames);
             current.dxgi_new_fps = static_cast<double>(current.new_dxgi_frames) / seconds;
             if (cadence_samples) current.dxgi_cadence_ms = cadence_sum_ms / cadence_samples;
@@ -197,24 +239,42 @@ struct Screen::Impl {
 Screen::Screen(int fps, Submit submit, Failed failed, Report report) {
     if (!submit || !failed) throw std::invalid_argument("Missing screen callback");
     impl_ = std::make_unique<Impl>(fps);
-    Monitor display;
-    impl_->bounds = display.bounds;
-    impl_->worker = std::thread([impl = impl_.get(), display = std::move(display),
+    // Keep WinRT initialization and teardown on the capture thread. The caller
+    // still needs synchronous startup errors and bounds before enabling input.
+    std::promise<void> initialized;
+    auto ready = initialized.get_future();
+    impl_->worker = std::thread([impl = impl_.get(), initialized = std::move(initialized),
                                  send = std::move(submit), failed = std::move(failed),
                                  observe = std::move(report)]() mutable {
+        bool started = false;
         try {
+            Monitor display;
+            impl->bounds = display.bounds;
+            initialized.set_value();
+            started = true;
             impl->run(display, send, observe);
         } catch (...) {
-            failed();
+            if (started) failed();
+            else initialized.set_exception(std::current_exception());
         }
     });
+    try {
+        ready.get();
+    } catch (...) {
+        impl_->worker.join();
+        throw;
+    }
 }
 
 Screen::~Screen() { stop(); }
 
 RECT Screen::bounds() const { return impl_->bounds; }
 
-void Screen::set_fps(int fps) { impl_->pump.set_fps(fps); }
+bool Screen::cursor_embedded() const {
+    return impl_->cursor_embedded.load(std::memory_order_relaxed);
+}
+
+bool Screen::set_fps(int fps) { return impl_->pump.set_fps(fps); }
 
 void Screen::stop() {
     impl_->pump.stop();

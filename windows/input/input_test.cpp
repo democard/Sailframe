@@ -12,6 +12,7 @@ namespace {
 struct Recording {
     std::vector<INPUT> inputs;
     std::vector<std::vector<POINTER_TYPE_INFO>> contacts;
+    std::vector<POINT> cursor_moves;
     bool active{}, reject_touch{};
     UINT send_limit = UINT_MAX;
     unsigned cancellations{};
@@ -24,6 +25,8 @@ Device::Device() = default;
 Device::~Device() { cancel(); }
 RECT Device::desktop() const { return {-1280, -300, 1920, 1080}; }
 bool Device::supports_touch() const { return !recorded.reject_touch; }
+
+void Device::move_cursor(int x, int y) { recorded.cursor_moves.push_back({x, y}); }
 
 UINT Device::send(INPUT* events, UINT count) {
     count = (std::min)(count, recorded.send_limit);
@@ -113,10 +116,17 @@ void touch_and_wheel() {
     check(touches.size() == 1 && touches[0].size() == 1, "first contact");
     const auto& start = touches[0][0].touchInfo.pointerInfo;
     check(start.pointerType == PT_TOUCH && start.pointerId == 32 && (start.pointerFlags & POINTER_FLAG_DOWN)
+          && (start.pointerFlags & POINTER_FLAG_PRIMARY)
+          && (touches[0][0].touchInfo.touchMask == (TOUCH_MASK_CONTACTAREA | TOUCH_MASK_PRESSURE))
+          && touches[0][0].touchInfo.rcContact.right > touches[0][0].touchInfo.rcContact.left
           && start.ptPixelLocation.x == 1280 && start.ptPixelLocation.y == 1379, "physical coordinates");
+    check(recorded.cursor_moves.size() == 1 && recorded.cursor_moves[0].x == 0 &&
+          recorded.cursor_moves[0].y == 1079, "tap cursor sync");
     input.receive("mouse", frame({{1, 0, 0.4, 0.6}}));
     check(touches.back().size() == 2 && (touches.back()[1].touchInfo.pointerInfo.pointerFlags &
-          POINTER_FLAG_UPDATE), "stationary finger missing");
+          (POINTER_FLAG_UPDATE | POINTER_FLAG_PRIMARY))
+          && !(touches.back()[0].touchInfo.pointerInfo.pointerFlags & POINTER_FLAG_PRIMARY)
+          && recorded.cursor_moves.size() == 1, "stationary finger or secondary primary flag");
     input.receive("mouse", mouse(7, -2));
     input.receive("mouse", mouse(8, 1));
     check(touches.size() == 2 && recorded.inputs.size() == 2, "wheel crossed into touch");

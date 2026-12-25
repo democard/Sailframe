@@ -4,6 +4,7 @@
 #include <wrl/client.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 namespace sailframe {
@@ -112,9 +113,29 @@ std::string encode(std::vector<Pixel>& pixels, int w, int h) {
     result.resize(capacity);
     return result;
 }
+uint64_t fnv1a_bytes(uint64_t hash, const void* data, size_t size) {
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < size; ++i) {
+        hash ^= bytes[i];
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+uint64_t hash_cursor(int w, int h, DWORD hot_x, DWORD hot_y, const std::vector<Pixel>& pixels) {
+    uint64_t hash = 14695981039346656037ull;
+    hash = fnv1a_bytes(hash, &w, sizeof(w));
+    hash = fnv1a_bytes(hash, &h, sizeof(h));
+    hash = fnv1a_bytes(hash, &hot_x, sizeof(hot_x));
+    hash = fnv1a_bytes(hash, &hot_y, sizeof(hot_y));
+    if (!pixels.empty()) {
+        hash = fnv1a_bytes(hash, pixels.data(), pixels.size() * sizeof(Pixel));
+    }
+    return hash ? hash : 1;
+}
 } // namespace
 
-std::string cursor_image(HCURSOR cursor, const std::string& id) {
+CursorBitmap cursor_bitmap(HCURSOR cursor, const std::string& id) {
     Hotspot icon;
     BITMAP bitmap{};
     if (!GetIconInfo(cursor, &icon) ||
@@ -124,13 +145,22 @@ std::string cursor_image(HCURSOR cursor, const std::string& id) {
     if (w <= 0 || h <= 0 || w > 256 || h > 256) return {};
     auto pixels = raster(cursor, w, h);
     if (pixels.empty()) return {};
+    const DWORD hot_x = std::min(icon.xHotspot, DWORD(w));
+    const DWORD hot_y = std::min(icon.yHotspot, DWORD(h));
+    const uint64_t content_hash = hash_cursor(w, h, hot_x, hot_y, pixels);
     auto png = encode(pixels, w, h);
-    if (png.empty()) return {};
-    return nlohmann::json{
-        {"type", 20}, {"encoding", "png"}, {"image_id", id}, {"data", std::move(png)},
-        {"width", w}, {"height", h}, {"scale_factor", 1.0},
-        {"hotspot_x", std::min(icon.xHotspot, DWORD(w))},
-        {"hotspot_y", std::min(icon.yHotspot, DWORD(h))}
-    }.dump();
+    if (png.empty()) return {{}, content_hash};
+    return {
+        nlohmann::json{
+            {"type", 20}, {"encoding", "png"}, {"image_id", id}, {"data", std::move(png)},
+            {"width", w}, {"height", h}, {"scale_factor", 1.0},
+            {"hotspot_x", hot_x}, {"hotspot_y", hot_y}
+        }.dump(),
+        content_hash
+    };
+}
+
+std::string cursor_image(HCURSOR cursor, const std::string& id) {
+    return cursor_bitmap(cursor, id).payload;
 }
 } // namespace sailframe

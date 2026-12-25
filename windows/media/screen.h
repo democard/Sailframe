@@ -13,6 +13,7 @@ class Screen final {
 public:
     using Submit = std::function<void(const MiniRtcVideoFrame&)>;
     using Failed = std::function<void()>;
+    enum class Backend { unknown, dxgi, wgc };
     struct CaptureReport {
         double interval_ms{};
         int target_fps{};
@@ -24,13 +25,17 @@ public:
         std::uint64_t gpu_call_us{}, cpu_convert_us{};
         long gpu_fallback_hr{};
         const char* gpu_fallback_reason = "none";
+        Backend backend = Backend::unknown;
+        std::uint64_t cadence_samples{};
+        std::uint64_t near_deadlines{};
     };
     using Report = std::function<void(const CaptureReport&)>;
 
     Screen(int fps, Submit, Failed, Report = {});
     ~Screen();
     RECT bounds() const;
-    void set_fps(int fps);
+    bool cursor_embedded() const;
+    bool set_fps(int fps);
     void stop();
 
 private:

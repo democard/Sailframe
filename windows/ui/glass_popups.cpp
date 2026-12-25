@@ -1,5 +1,6 @@
 #include "glass_popups.h"
 #include "theme.h"
+#include "tray.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -155,9 +156,9 @@ class ServerMenu {
                 const float rw = float(r.right - r.left);
                 const float rh = float(r.bottom - r.top);
                 if (prs || hov || active) {
-                    const ARGB fill = prs ? 0x24ffffff : hov ? 0x16ffffff : 0x1effffff;
+                    const ARGB fill = prs ? 0x3cc38d94 : hov ? 0x2ac38d94 : 0x26d4a574;
                     theme::box(g, float(r.left), float(r.top), rw, rh, 10.f, fill);
-                    if (active) theme::box(g, float(r.left), float(r.top), rw, rh, 10.f, 0x36ffffff, 1.0f);
+                    if (active) theme::box(g, float(r.left), float(r.top), rw, rh, 10.f, 0x55d4a574, 1.0f);
                 }
                 const float text_w = item.custom ? rw - 72.f : rw - 48.f;
                 theme::label(g, item.name, float(r.left + 12), float(r.top + 5), text_w, 22.f,
@@ -190,14 +191,14 @@ class ServerMenu {
 
             const RECT ar = row_rect_dp(add_index());
             if (!items_.empty()) {
-                Pen sep(0x22e2eef4, 1.0f);
+                Pen sep(0x38cfc4dc, 1.0f);
                 g.DrawLine(&sep, float(pad + 6), float(ar.top - 5), float(menu_w_ - pad - 6), float(ar.top - 5));
             }
             const bool a_hov = hover_ == add_index();
             const bool a_prs = press_ == add_index();
             if (a_hov || a_prs) {
                 theme::box(g, float(ar.left), float(ar.top), float(ar.right - ar.left),
-                           float(ar.bottom - ar.top), 10.f, a_prs ? 0x28ffffff : 0x18ffffff);
+                           float(ar.bottom - ar.top), 10.f, a_prs ? 0x3cc38d94 : 0x2ac38d94);
             }
             theme::label(g, L"+ 添加自定义服务器…", float(ar.left + 12), float(ar.top),
                          float(ar.right - ar.left - 24), float(ar.bottom - ar.top),
@@ -398,14 +399,8 @@ class ServerDialog {
     }
 
     void cleanup_gdi() {
-        if (edit_font_) {
-            DeleteObject(edit_font_);
-            edit_font_ = nullptr;
-        }
-        if (edit_brush_) {
-            DeleteObject(edit_brush_);
-            edit_brush_ = nullptr;
-        }
+        if (edit_font_) { DeleteObject(edit_font_); edit_font_ = nullptr; }
+        if (edit_brush_) { DeleteObject(edit_brush_); edit_brush_ = nullptr; }
     }
 
     void try_submit() {
@@ -427,19 +422,14 @@ class ServerDialog {
             return;
         }
         int port = 0;
-        if (port_str.empty() ||
-            !std::all_of(port_str.begin(), port_str.end(),
-                         [](unsigned char c) { return std::isdigit(c); })) {
+        if (port_str.empty() || !std::all_of(port_str.begin(), port_str.end(),
+                                             [](unsigned char c) { return std::isdigit(c); })) {
             error_ = L"端口必须是 1 到 65535 之间的整数。";
             SetFocus(port_edit_);
             InvalidateRect(hwnd_, nullptr, FALSE);
             return;
         }
-        try {
-            port = std::stoi(port_str);
-        } catch (...) {
-            port = 0;
-        }
+        try { port = std::stoi(port_str); } catch (...) { port = 0; }
         if (port < 1 || port > 65535) {
             error_ = L"端口必须是 1 到 65535 之间的整数。";
             SetFocus(port_edit_);
@@ -452,7 +442,6 @@ class ServerDialog {
             InvalidateRect(hwnd_, nullptr, FALSE);
             return;
         }
-
         result_ = CustomServerInput{name, host, port, pin};
         closed_ = true;
         DestroyWindow(hwnd_);
@@ -491,7 +480,7 @@ class ServerDialog {
             }
 
             auto field_box = [&](float x, float y, float w, float h) {
-                theme::box(g, x, y, w, h, 9.f, 0xff0a1826);
+                theme::box(g, x, y, w, h, 9.f, 0xff1a1a3e);
                 theme::box(g, x + 0.5f, y + 0.5f, w - 1.f, h - 1.f, 9.f, theme::field_rim, 1.0f);
             };
 
@@ -519,24 +508,24 @@ class ServerDialog {
                              12.f, theme::muted, false, StringAlignmentNear, L"Microsoft YaHei UI", false);
             }
 
-            Pen foot_div(0x22e6eff7, 1.0f);
+            Pen foot_div(0x38cfc4dc, 1.0f);
             g.DrawLine(&foot_div, 24.f, float(dlg_h - 76), float(dlg_w - 24), float(dlg_h - 76));
 
             {
                 const bool hov = hit_ == hit_cancel;
                 const bool prs = press_ == hit_cancel;
-                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 11.f,
-                           prs ? 0x40e6eff7 : hov ? 0x2ee6eff7 : 0x1ee6eff7);
-                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 11.f, 0x50e6eff7, 1.0f);
+                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 20.f,
+                           prs ? 0x38c38d94 : hov ? 0x28c38d94 : 0x1e645879);
+                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 20.f, 0x55d4a574, 1.0f);
                 theme::label(g, L"取消", 24.f, float(dlg_h - 62), 120.f, 40.f,
-                             14.f, theme::white, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
+                             14.f, theme::paper, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
             }
             {
                 const bool hov = hit_ == hit_save;
                 const bool prs = press_ == hit_save;
-                const ARGB top = prs ? 0xffe8d29d : hov ? 0xfffff6dd : theme::gold_top;
-                const ARGB bot = prs ? 0xffdfc086 : hov ? 0xffffe8b6 : theme::gold_bot;
-                theme::grad_box(g, float(dlg_w - 168), float(dlg_h - 62), 144.f, 40.f, 11.f,
+                const ARGB top = prs ? 0xffd4a574 : hov ? 0xfff5d7a8 : theme::gold_top;
+                const ARGB bot = prs ? 0xffbf8c5a : hov ? 0xffe8be8c : theme::gold_bot;
+                theme::grad_box(g, float(dlg_w - 168), float(dlg_h - 62), 144.f, 40.f, 20.f,
                                 top, bot, 1.0f, theme::gold_rim);
                 theme::label(g, L"保存并连接", float(dlg_w - 168), float(dlg_h - 62), 144.f, 40.f,
                              14.f, theme::gold_ink, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
@@ -548,7 +537,7 @@ class ServerDialog {
     LRESULT message(UINT msg, WPARAM w, LPARAM l) {
         switch (msg) {
         case WM_CREATE: {
-            edit_brush_ = CreateSolidBrush(RGB(0x0A, 0x18, 0x26));
+            edit_brush_ = CreateSolidBrush(RGB(0x1A, 0x1A, 0x3E));
             edit_font_ = CreateFontW(-px(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
@@ -571,8 +560,8 @@ class ServerDialog {
         }
         case WM_CTLCOLOREDIT: {
             HDC hdc = reinterpret_cast<HDC>(w);
-            SetTextColor(hdc, RGB(0xF8, 0xFB, 0xFC));
-            SetBkColor(hdc, RGB(0x0A, 0x18, 0x26));
+            SetTextColor(hdc, RGB(0xF8, 0xE7, 0xD5));
+            SetBkColor(hdc, RGB(0x1A, 0x1A, 0x3E));
             return reinterpret_cast<LRESULT>(edit_brush_);
         }
         case WM_SETCURSOR:
@@ -589,10 +578,7 @@ class ServerDialog {
         case WM_MOUSEMOVE: {
             POINT pt{static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l))};
             const int h = hit_test(pt);
-            if (h != hit_) {
-                hit_ = h;
-                InvalidateRect(hwnd_, nullptr, FALSE);
-            }
+            if (h != hit_) { hit_ = h; InvalidateRect(hwnd_, nullptr, FALSE); }
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
             TrackMouseEvent(&tme);
             return 0;
@@ -604,10 +590,7 @@ class ServerDialog {
         case WM_LBUTTONDOWN: {
             POINT pt{static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l))};
             press_ = hit_test(pt);
-            if (press_ != hit_none) {
-                SetCapture(hwnd_);
-                InvalidateRect(hwnd_, nullptr, FALSE);
-            }
+            if (press_ != hit_none) { SetCapture(hwnd_); InvalidateRect(hwnd_, nullptr, FALSE); }
             return 0;
         }
         case WM_LBUTTONUP: {
@@ -618,20 +601,13 @@ class ServerDialog {
             const int h = hit_test(pt);
             InvalidateRect(hwnd_, nullptr, FALSE);
             if (p != hit_none && p == h) {
-                if (h == hit_save) {
-                    try_submit();
-                } else {
-                    closed_ = true;
-                    DestroyWindow(hwnd_);
-                }
+                if (h == hit_save) try_submit();
+                else { closed_ = true; DestroyWindow(hwnd_); }
             }
             return 0;
         }
         case WM_CAPTURECHANGED:
-            if (press_ != hit_none) {
-                press_ = hit_none;
-                InvalidateRect(hwnd_, nullptr, FALSE);
-            }
+            if (press_ != hit_none) { press_ = hit_none; InvalidateRect(hwnd_, nullptr, FALSE); }
             return 0;
         case WM_ERASEBKGND:
             return 1;
@@ -728,13 +704,11 @@ public:
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-
         EnableWindow(owner_, TRUE);
         SetForegroundWindow(owner_);
         return result_;
     }
 };
-
 class ConfirmDialog {
     static constexpr int dlg_w = 388, dlg_h = 204;
     enum HitKind { hit_none = 0, hit_close, hit_cancel, hit_confirm };
@@ -801,27 +775,27 @@ class ConfirmDialog {
                              RectF{24.f, 56.f, float(dlg_w - 48), 62.f}, &fmt, &brush);
             }
 
-            Pen foot_div(0x22e6eff7, 1.0f);
+            Pen foot_div(0x38cfc4dc, 1.0f);
             g.DrawLine(&foot_div, 24.f, float(dlg_h - 76), float(dlg_w - 24), float(dlg_h - 76));
 
             {
                 const bool hov = hit_ == hit_cancel;
                 const bool prs = press_ == hit_cancel;
-                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 11.f,
-                           prs ? 0x40e6eff7 : hov ? 0x2ee6eff7 : 0x1ee6eff7);
-                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 11.f, 0x50e6eff7, 1.0f);
+                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 20.f,
+                           prs ? 0x38c38d94 : hov ? 0x28c38d94 : 0x1e645879);
+                theme::box(g, 24.f, float(dlg_h - 62), 120.f, 40.f, 20.f, 0x55d4a574, 1.0f);
                 theme::label(g, L"取消", 24.f, float(dlg_h - 62), 120.f, 40.f,
-                             14.f, theme::white, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
+                             14.f, theme::paper, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
             }
             {
                 const bool hov = hit_ == hit_confirm;
                 const bool prs = press_ == hit_confirm;
                 const ARGB fill = prs ? theme::danger_press : hov ? theme::danger_hover : theme::danger_fill;
-                theme::box(g, float(dlg_w - 156), float(dlg_h - 62), 132.f, 40.f, 11.f, fill);
-                theme::box(g, float(dlg_w - 156), float(dlg_h - 62), 132.f, 40.f, 11.f,
+                theme::box(g, float(dlg_w - 156), float(dlg_h - 62), 132.f, 40.f, 20.f, fill);
+                theme::box(g, float(dlg_w - 156), float(dlg_h - 62), 132.f, 40.f, 20.f,
                            theme::danger_rim, 1.0f);
                 theme::label(g, confirm_text_, float(dlg_w - 156), float(dlg_h - 62), 132.f, 40.f,
-                             14.f, theme::white, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
+                             14.f, 0xfff4ced5, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
             }
         }
         Graphics(dc).DrawImage(&bmp, 0, 0, pw, ph);
@@ -952,6 +926,221 @@ public:
         return confirmed_;
     }
 };
+class SettingsMenu {
+    struct Item {
+        UINT id;
+        const wchar_t* label;
+        bool checkable;
+        bool checked;
+        bool enabled;
+    };
+    static constexpr int pad = 8, row_h = 40, row_gap = 4, menu_w = 232;
+    std::array<Item, 5> items_;
+    HWND owner_{};
+    HWND hwnd_{};
+    UINT dpi_ = 96;
+    UINT chosen_ = 0;
+    int menu_h_ = pad * 2 + row_h * 5 + row_gap * 4 + 9;
+    int hover_ = -1;
+    int press_ = -1;
+    bool closed_ = false;
+
+    int px(int n) const { return MulDiv(n, dpi_, 96); }
+    int dp_inv(int p) const { return MulDiv(p, 96, dpi_); }
+
+    int row_top(int i) const {
+        return pad + i * (row_h + row_gap) + (i >= 2 ? 9 : 0);
+    }
+
+    int hit_row(POINT pt) const {
+        const int x = dp_inv(pt.x), y = dp_inv(pt.y);
+        if (x < pad || x > menu_w - pad) return -1;
+        for (int i = 0; i < int(items_.size()); ++i) {
+            const int ry = row_top(i);
+            if (y >= ry && y < ry + row_h) return items_[i].enabled ? i : -1;
+        }
+        return -1;
+    }
+
+    void paint(HDC dc) const {
+        const int pw = px(menu_w), ph = px(menu_h_);
+        Bitmap bmp(pw, ph, PixelFormat32bppRGB);
+        {
+            Graphics g(&bmp);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+            g.ScaleTransform(dpi_ / 96.f, dpi_ / 96.f);
+
+            LinearGradientBrush bg(PointF{0.f, 0.f}, PointF{0.f, float(menu_h_)},
+                                   Color(theme::popup_top), Color(theme::popup_bot));
+            g.FillRectangle(&bg, 0, 0, menu_w, menu_h_);
+            GraphicsPath rim_path;
+            theme::add_rounded(rim_path, 0.7f, 0.7f, float(menu_w) - 1.4f, float(menu_h_) - 1.4f, 13.f);
+            Pen rim(theme::popup_rim, 1.1f);
+            g.DrawPath(&rim, &rim_path);
+
+            for (int i = 0; i < int(items_.size()); ++i) {
+                const auto& item = items_[i];
+                const float ry = float(row_top(i));
+                const float rw = float(menu_w - pad * 2);
+                if (i == 2) {
+                    Pen sep(0x38cfc4dc, 1.0f);
+                    g.DrawLine(&sep, float(pad + 10), ry - 5.f, float(menu_w - pad - 10), ry - 5.f);
+                }
+                if (item.enabled && (hover_ == i || press_ == i)) {
+                    theme::box(g, float(pad), ry, rw, float(row_h), 10.f,
+                               press_ == i ? 0x3cc38d94 : 0x2ac38d94);
+                }
+                const ARGB fg = !item.enabled ? 0x66d4cdd5 : (item.checked ? theme::white : theme::paper);
+                theme::label(g, item.label, float(pad + 12), ry, rw - 42.f, float(row_h),
+                             13.5f, fg, item.checked, StringAlignmentNear,
+                             L"Microsoft YaHei UI", false);
+                if (item.checkable && item.checked) {
+                    Pen ck(theme::accent, 2.0f);
+                    ck.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+                    ck.SetLineJoin(LineJoinRound);
+                    const float cx = float(menu_w - pad - 20), cy = ry + float(row_h) / 2.f;
+                    PointF pts[] = {{cx - 5.f, cy}, {cx - 1.f, cy + 4.f}, {cx + 6.f, cy - 4.f}};
+                    g.DrawLines(&ck, pts, 3);
+                }
+            }
+        }
+        Graphics(dc).DrawImage(&bmp, 0, 0, pw, ph);
+    }
+
+    LRESULT message(UINT msg, WPARAM w, LPARAM l) {
+        switch (msg) {
+        case WM_SETCURSOR:
+            SetCursor(LoadCursor(nullptr, hover_ >= 0 ? IDC_HAND : IDC_ARROW));
+            return TRUE;
+        case WM_MOUSEMOVE: {
+            POINT pt{static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l))};
+            const int h = hit_row(pt);
+            if (h != hover_) {
+                hover_ = h;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+            TrackMouseEvent(&tme);
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            hover_ = -1;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        case WM_LBUTTONDOWN: {
+            POINT pt{static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l))};
+            press_ = hit_row(pt);
+            SetCapture(hwnd_);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            POINT pt{static_cast<short>(LOWORD(l)), static_cast<short>(HIWORD(l))};
+            const int p = press_;
+            press_ = -1;
+            if (GetCapture() == hwnd_) ReleaseCapture();
+            const int h = hit_row(pt);
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            if (p >= 0 && p == h && items_[p].enabled) {
+                chosen_ = items_[p].id;
+                closed_ = true;
+                DestroyWindow(hwnd_);
+            }
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            press_ = -1;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        case WM_KEYDOWN:
+            if (w == VK_ESCAPE) {
+                closed_ = true;
+                DestroyWindow(hwnd_);
+                return 0;
+            }
+            break;
+        case WM_ACTIVATE:
+            if (LOWORD(w) == WA_INACTIVE && !closed_) {
+                closed_ = true;
+                DestroyWindow(hwnd_);
+                return 0;
+            }
+            break;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd_, &ps);
+            paint(dc);
+            EndPaint(hwnd_, &ps);
+            return 0;
+        }
+        case WM_CLOSE:
+            closed_ = true;
+            DestroyWindow(hwnd_);
+            return 0;
+        case WM_NCDESTROY:
+            closed_ = true;
+            return 0;
+        }
+        return DefWindowProc(hwnd_, msg, w, l);
+    }
+
+    static LRESULT CALLBACK dispatch(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+        auto* self = reinterpret_cast<SettingsMenu*>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            self = static_cast<SettingsMenu*>(reinterpret_cast<CREATESTRUCT*>(l)->lpCreateParams);
+            self->hwnd_ = hwnd;
+            SetWindowLongPtr(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        }
+        return self ? self->message(msg, w, l) : DefWindowProc(hwnd, msg, w, l);
+    }
+
+public:
+    SettingsMenu(HWND owner, UINT dpi, bool connected, bool autostart_on, bool silent_on,
+                 bool bypass_proxy_on)
+        : owner_(owner), dpi_(dpi),
+          items_{{
+              {cmd_send_file, L"发送文件到设备…", false, false, connected},
+              {cmd_open_downloads, L"打开接收目录", false, false, true},
+              {cmd_autostart, L"开机自启", true, autostart_on, true},
+              {cmd_autostart_silent, L"开机静默启动", true, silent_on, true},
+              {cmd_bypass_proxy, L"绕过代理（直连物理网卡）", true, bypass_proxy_on, true},
+          }} {}
+
+    UINT show(HINSTANCE instance, const RECT& anchor) {
+        constexpr wchar_t cls_name[] = L"Sailframe.SettingsMenu";
+        static bool registered = false;
+        if (!registered) {
+            WNDCLASSW wc{};
+            wc.hInstance = instance;
+            wc.lpfnWndProc = dispatch;
+            wc.lpszClassName = cls_name;
+            wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+            if (!RegisterClassW(&wc)) return 0;
+            registered = true;
+        }
+        const int pw = px(menu_w), ph = px(menu_h_);
+        const int gap = px(6);
+        MONITORINFO mi{sizeof(mi)};
+        GetMonitorInfo(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &mi);
+        int x = anchor.right - pw;
+        if (x < mi.rcWork.left) x = mi.rcWork.left;
+        int y = anchor.bottom + gap;
+        if (y + ph > mi.rcWork.bottom) y = anchor.top - gap - ph;
+
+        hwnd_ = CreateWindowExW(WS_EX_TOPMOST, cls_name, L"", WS_POPUP | WS_CLIPCHILDREN,
+                                x, y, pw, ph, owner_, nullptr, instance, this);
+        if (!hwnd_) return 0;
+        theme::apply_rounded_region(hwnd_, pw, ph, px(28));
+        ShowWindow(hwnd_, SW_SHOWNORMAL);
+        SetFocus(hwnd_);
+        theme::run_modal_loop(closed_);
+        return chosen_;
+    }
+};
+
 } // namespace
 
 std::wstring show_server_menu(HWND owner, HINSTANCE instance, UINT dpi, const RECT& anchor,
@@ -972,5 +1161,13 @@ bool show_confirm_dialog(HWND owner, HINSTANCE instance, UINT dpi,
                          const std::wstring& confirm_text) {
     ConfirmDialog dlg(owner, dpi, title, body, confirm_text);
     return dlg.show_modal(instance);
+}
+
+UINT show_settings_menu(HWND owner, HINSTANCE instance, UINT dpi,
+                        const RECT& anchor, bool connected,
+                        bool autostart_on, bool silent_on,
+                        bool bypass_proxy_on) {
+    SettingsMenu menu(owner, dpi, connected, autostart_on, silent_on, bypass_proxy_on);
+    return menu.show(instance, anchor);
 }
 } // namespace sailframe::ui

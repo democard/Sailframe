@@ -6,28 +6,34 @@
 #include "tray.h"
 #include "trust_dialog.h"
 #include <commctrl.h>
+#include <commdlg.h>
 #include <dwmapi.h>
 #include <objbase.h>
+#include <shellapi.h>
 #include <windowsx.h>
 #include <wtsapi32.h>
 #include <algorithm>
 #include <cwchar>
+#include <filesystem>
 #include <memory>
 #include <tuple>
+#include <vector>
 
 namespace sailframe::ui {
 using namespace Gdiplus;
 namespace {
 constexpr wchar_t class_name[] = L"Sailframe.Host";
 constexpr DWORD style = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN;
-constexpr int cap_btn_y = 14, cap_btn_s = 32, cap_min_x = width - 84, cap_close_x = width - 46;
+constexpr int cap_btn_y = 14, cap_btn_s = 32, cap_set_x = width - 122,
+              cap_min_x = width - 84, cap_close_x = width - 46;
 constexpr UINT_PTR refresh_timer = 1, feedback_timer = 2, privacy_timer = 3, video_timer = 4;
+constexpr int kDisconnectHotkeyId = 2;
 constexpr Control controls[] = {copy_id, reveal, decline, primary, clear_trust, server_select};
 
 bool changed(const View& a, const View& b) {
     auto snapshot = [](const View& v) {
-        return std::tie(v.phase, v.server, v.server_id, v.server_name, v.id, v.password,
-                        v.remote, v.route, v.message, v.rtt, v.fps, v.trustable);
+        return std::tie(v.phase, v.server, v.server_id, v.server_name, v.id, v.password, v.remote,
+                        v.route, v.message, v.rtt, v.fps, v.trustable);
     };
     return snapshot(a) != snapshot(b);
 }
@@ -92,22 +98,27 @@ class Window {
     UINT taskbar_created_ = 0;
     bool start_hidden_ = false;
     bool quitting_ = false;
-    bool resume_after_unlock_ = false;
     bool keyboard_focus_ = false;
     bool video_running_ = false;
     bool modal_open_ = false;
     bool moving_ = false;
     bool dragging_ = false;
     bool mouse_tracked_ = false;
+    bool disconnect_hotkey_ = false;
     int cap_hover_ = 0;
     int cap_press_ = 0;
     POINT drag_start_screen_{};
     POINT drag_start_win_{};
     ULONGLONG active_since_ = 0;
+    ULONGLONG orbit_ms_ = 0;
+    ULONGLONG orbit_last_tick_ = 0;
+    ULONGLONG last_tray_retry_ = 0;
     std::function<View()> poll_;
     std::function<bool(Action)> act_;
     TrustManager trust_;
+    FileActions files_;
     ServerManager servers_;
+    uint64_t last_notice_seq_ = 0;
     Panel panel_;
     TrayIcon tray_;
     mutable Backdrop backdrop_;
@@ -129,13 +140,21 @@ class Window {
     int px(int n) const { return MulDiv(n, dpi_, 96); }
 
     RECT caption_rect() const {
-        return {px(cap_min_x - 4), px(cap_btn_y - 4), px(width), px(cap_btn_y + cap_btn_s + 4)};
+        return {px(cap_set_x - 4), px(cap_btn_y - 4), px(width), px(cap_btn_y + cap_btn_s + 4)};
+    }
+
+    void invalidate_hit(int kind) const {
+        if (kind != 0) {
+            const RECT cr = caption_rect();
+            InvalidateRect(hwnd_, &cr, FALSE);
+        }
     }
 
     int cap_hit(int client_x, int client_y) const {
         const int lx = MulDiv(client_x, 96, dpi_);
         const int ly = MulDiv(client_y, 96, dpi_);
         if (ly >= cap_btn_y && ly < cap_btn_y + cap_btn_s) {
+            if (lx >= cap_set_x && lx < cap_set_x + cap_btn_s) return 4;
             if (lx >= cap_min_x && lx < cap_min_x + cap_btn_s) return 1;
             if (lx >= cap_close_x && lx < cap_close_x + cap_btn_s) return 2;
         }
@@ -149,37 +168,68 @@ class Window {
             if (hov || prs) {
                 const ARGB fill = kind == 2
                         ? (prs ? 0xc0982e28 : 0x96c04038)
-                        : (prs ? 0x42ffffff : 0x28ffffff);
+                        : (prs ? 0x42d4a574 : 0x28d4a574);
                 theme::box(g, float(x), float(cap_btn_y), float(cap_btn_s), float(cap_btn_s), 9.f, fill);
             }
-            Pen pen(hov || prs ? theme::white : 0xcce4edf5, 1.5f);
+            Pen pen(hov || prs ? theme::white : 0xcce1d4d9, 1.5f);
             pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
             const float cx = float(x) + cap_btn_s / 2.f;
             const float cy = float(cap_btn_y) + cap_btn_s / 2.f;
             if (kind == 1) {
                 g.DrawLine(&pen, cx - 5.5f, cy, cx + 5.5f, cy);
+            } else if (kind == 4) {
+                g.DrawEllipse(&pen, cx - 3.6f, cy - 3.6f, 7.2f, 7.2f);
+                g.DrawLine(&pen, cx, cy - 6.2f, cx, cy - 4.5f);
+                g.DrawLine(&pen, cx, cy + 4.5f, cx, cy + 6.2f);
+                g.DrawLine(&pen, cx - 6.2f, cy, cx - 4.5f, cy);
+                g.DrawLine(&pen, cx + 4.5f, cy, cx + 6.2f, cy);
+                g.DrawLine(&pen, cx - 4.4f, cy - 4.4f, cx - 3.2f, cy - 3.2f);
+                g.DrawLine(&pen, cx + 3.2f, cy + 3.2f, cx + 4.4f, cy + 4.4f);
+                g.DrawLine(&pen, cx + 4.4f, cy - 4.4f, cx + 3.2f, cy - 3.2f);
+                g.DrawLine(&pen, cx - 3.2f, cy + 3.2f, cx - 4.4f, cy + 4.4f);
             } else {
-                theme::draw_close_x(g, cx, cy, 4.8f, hov || prs ? theme::white : 0xcce4edf5, 1.5f);
+                theme::draw_close_x(g, cx, cy, 4.8f, hov || prs ? theme::white : 0xcce1d4d9, 1.5f);
             }
         };
+        draw_btn(4, cap_set_x);
         draw_btn(1, cap_min_x);
         draw_btn(2, cap_close_x);
     }
 
     void sync_video_timer() {
         if (!hwnd_) return;
-        const bool want = backdrop_.has_video() && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) &&
-                          !modal_open_ && !moving_ && !dragging_ && panel_.view.phase != Phase::active;
+        const bool want = backdrop_.can_animate() && IsWindowVisible(hwnd_) &&
+                          !IsIconic(hwnd_) && !modal_open_ && !moving_ && !dragging_ &&
+                          panel_.view.phase != Phase::active;
         if (want && !video_running_) {
+            orbit_last_tick_ = GetTickCount64();
             if (SetTimer(hwnd_, video_timer, 40, nullptr)) video_running_ = true;
         } else if (!want && video_running_) {
             KillTimer(hwnd_, video_timer);
             video_running_ = false;
+            orbit_last_tick_ = 0;
+        }
+        if (IsIconic(hwnd_) || panel_.view.phase == Phase::active) {
+            backdrop_.release_video();
+        }
+    }
+
+    void sync_disconnect_hotkey() {
+        if (!hwnd_) return;
+        const bool want = panel_.view.phase == Phase::active && !quitting_;
+        if (want && !disconnect_hotkey_) {
+            disconnect_hotkey_ = RegisterHotKey(
+                hwnd_, kDisconnectHotkeyId, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 'D') != FALSE;
+        } else if (!want && disconnect_hotkey_) {
+            UnregisterHotKey(hwnd_, kDisconnectHotkeyId);
+            disconnect_hotkey_ = false;
         }
     }
 
     void show_window() {
-        if (!hwnd_) return;
+        if (!hwnd_ || quitting_) return;
+        // A show request can arrive during WM_CREATE, before run() applies --tray.
+        start_hidden_ = false;
         ShowWindow(hwnd_, IsIconic(hwnd_) ? SW_RESTORE : SW_SHOWNORMAL);
         SetForegroundWindow(hwnd_);
         sync_video_timer();
@@ -189,9 +239,12 @@ class Window {
         if (!hwnd_) return;
         panel_.visible = false;
         KillTimer(hwnd_, privacy_timer);
-        redraw();
         ShowWindow(hwnd_, SW_HIDE);
         sync_video_timer();
+        backdrop_.trim_surfaces();
+        frame_dib_.reset();
+        button_dib_.reset();
+        SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
     }
 
     void arrange_buttons() const {
@@ -249,6 +302,10 @@ class Window {
 
     void update(bool initial = false) {
         auto next = poll_();
+        if (next.notice_seq != 0 && next.notice_seq != last_notice_seq_) {
+            last_notice_seq_ = next.notice_seq;
+            tray_.notify(next.notice_title, next.notice_body);
+        }
         if (next.phase != Phase::waiting) scrub(next.password);
         if (next.phase == Phase::active) {
             if (!active_since_) active_since_ = GetTickCount64();
@@ -269,9 +326,7 @@ class Window {
                  (next.route != panel_.view.route || next.rtt != panel_.view.rtt)) ||
                 next.server_id != panel_.view.server_id;
         bool changed_controls = transition || next.password != panel_.view.password ||
-                next.server_id != panel_.view.server_id ||
-                next.server_name != panel_.view.server_name ||
-                next.server != panel_.view.server;
+                next.server_id != panel_.view.server_id || next.server != panel_.view.server;
         if (changed_controls) {
             panel_.visible = false;
             panel_.feedback = Feedback::none;
@@ -286,15 +341,10 @@ class Window {
             if (IsChild(hwnd_, GetCapture())) ReleaseCapture();
             arrange_buttons();
             sync_video_timer();
+            sync_disconnect_hotkey();
         }
         if (tip_changed) tray_.update_tip(panel_.view);
         redraw(changed_controls);
-        if (transition && resume_after_unlock_ &&
-            (panel_.view.phase == Phase::idle || panel_.view.phase == Phase::error)) {
-            resume_after_unlock_ = false;
-            act_(Action::start);
-            return;
-        }
         if (transition && panel_.view.phase == Phase::request) {
             show_window();
             FLASHWINFO blink{sizeof(blink), hwnd_, FLASHW_TRAY, 4, 0};
@@ -302,14 +352,20 @@ class Window {
         }
     }
 
-    bool confirm_disconnect(const std::wstring& title, const std::wstring& body,
-                            const std::wstring& confirm_text) {
-        if (panel_.view.phase != Phase::active && panel_.view.phase != Phase::request) return true;
-        ModalGuard modal(*this);
-        return show_confirm_dialog(hwnd_, instance_, dpi_, title, body, confirm_text);
+    void switch_server(const ServerItem& item) {
+        if (!servers_.select || panel_.view.server_id == item.id) return;
+        if (panel_.view.phase == Phase::active || panel_.view.phase == Phase::request) {
+            ModalGuard modal(*this);
+            const bool ok = show_confirm_dialog(
+                hwnd_, instance_, dpi_, L"切换服务器",
+                std::wstring(L"切换后会断开当前连接，确定切换到") + item.name + L"吗？",
+                L"切换");
+            if (!ok) return;
+        }
+        servers_.select(item.id);
     }
 
-    void open_server_dialog() {
+    void configure_custom_server() {
         if (!servers_.save_custom) return;
         std::optional<CustomServerInput> input;
         {
@@ -317,62 +373,97 @@ class Window {
             input = show_server_dialog(hwnd_, instance_, dpi_);
         }
         if (!input) return;
-        const std::wstring label = !input->name.empty()
-                ? input->name
-                : std::wstring(input->host.begin(), input->host.end());
-        if (!confirm_disconnect(L"切换服务器",
-                L"切换后会断开当前连接，确定切换到「" + label + L"」吗？", L"切换")) {
-            return;
+        if (panel_.view.phase == Phase::active || panel_.view.phase == Phase::request) {
+            ModalGuard modal(*this);
+            const std::wstring label = input->name.empty() ? std::wstring(input->host.begin(), input->host.end()) : input->name;
+            const bool ok = show_confirm_dialog(
+                hwnd_, instance_, dpi_, L"切换服务器",
+                std::wstring(L"保存后会断开当前连接，确定切换到") + label + L"吗？",
+                L"保存");
+            if (!ok) return;
         }
         servers_.save_custom(*input);
     }
 
+    void open_settings_popup() {
+        POINT tl{px(cap_set_x), px(cap_btn_y)};
+        POINT br{px(cap_set_x + cap_btn_s), px(cap_btn_y + cap_btn_s)};
+        ClientToScreen(hwnd_, &tl);
+        ClientToScreen(hwnd_, &br);
+        UINT cmd = 0;
+        {
+            ModalGuard modal(*this);
+            cmd = show_settings_menu(hwnd_, instance_, dpi_, {tl.x, tl.y, br.x, br.y},
+                                     panel_.view.phase == Phase::active,
+                                     autostart_enabled(), autostart_silent(),
+                                     bypass_proxy_enabled());
+        }
+        if (cmd != 0) SendMessageW(hwnd_, WM_COMMAND, cmd, 0);
+    }
+
+    void pick_and_send_files() {
+        if (panel_.view.phase != Phase::active || !files_.send_files) return;
+        std::vector<wchar_t> buffer(32768, L'\0');
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = hwnd_;
+        ofn.lpstrFilter = L"所有文件\0*.*\0";
+        ofn.lpstrFile = buffer.data();
+        ofn.nMaxFile = static_cast<DWORD>(buffer.size());
+        ofn.lpstrTitle = L"选择要发送到设备的文件";
+        ofn.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+        bool ok = false;
+        {
+            ModalGuard modal(*this);
+            ok = GetOpenFileNameW(&ofn) != FALSE;
+        }
+        if (!ok) return;
+        std::vector<std::wstring> selected;
+        const wchar_t* p = buffer.data();
+        const std::wstring first = p;
+        p += first.size() + 1;
+        if (*p == L'\0') {
+            selected.push_back(first);
+        } else {
+            const std::filesystem::path dir(first);
+            while (*p) {
+                const std::wstring name = p;
+                selected.push_back((dir / name).wstring());
+                p += name.size() + 1;
+            }
+        }
+        if (!selected.empty()) files_.send_files(std::move(selected));
+    }
+
     void select_server() {
-        if (!servers_.list) return;
-        const auto items = servers_.list();
+        const auto items = servers_.list ? servers_.list() : std::vector<ServerItem>{};
         if (items.empty()) {
-            open_server_dialog();
+            configure_custom_server();
             return;
         }
         RECT area{};
         GetWindowRect(GetDlgItem(hwnd_, server_select), &area);
-        bool delete_requested = false;
         std::wstring picked;
+        bool delete_req = false;
         {
             ModalGuard modal(*this);
-            picked = show_server_menu(hwnd_, instance_, dpi_, area, items,
-                                      panel_.view.server_id, &delete_requested);
+            picked = show_server_menu(hwnd_, instance_, dpi_, area, items, panel_.view.server_id, &delete_req);
         }
         if (picked.empty()) return;
         if (picked == L"__add__") {
-            open_server_dialog();
+            configure_custom_server();
             return;
         }
-        std::wstring label = picked;
+        if (delete_req) {
+            if (servers_.remove_custom) servers_.remove_custom(picked);
+            return;
+        }
         for (const auto& item : items) {
             if (item.id == picked) {
-                label = item.name;
+                switch_server(item);
                 break;
             }
         }
-        if (delete_requested) {
-            if (!servers_.remove_custom) return;
-            ModalGuard modal(*this);
-            const bool active_target = picked == panel_.view.server_id &&
-                    (panel_.view.phase == Phase::active || panel_.view.phase == Phase::request);
-            const std::wstring body = active_target
-                    ? L"将断开当前连接并删除自定义服务器「" + label + L"」，确定继续吗？"
-                    : L"确定删除自定义服务器「" + label + L"」吗？";
-            if (!show_confirm_dialog(hwnd_, instance_, dpi_, L"删除服务器", body, L"删除")) return;
-            servers_.remove_custom(picked);
-            return;
-        }
-        if (picked == panel_.view.server_id || !servers_.select) return;
-        if (!confirm_disconnect(L"切换服务器",
-                L"切换后会断开当前连接，确定切换到「" + label + L"」吗？", L"切换")) {
-            return;
-        }
-        servers_.select(picked);
     }
 
     void click(Control id) {
@@ -390,23 +481,16 @@ class Window {
             redraw();
             break;
         case decline:
-            resume_after_unlock_ = false;
             act_(Action::reject);
             break;
         case primary:
             switch (panel_.view.phase) {
             case Phase::idle:
-                resume_after_unlock_ = false;
-                if (panel_.view.server_id.empty()) open_server_dialog();
-                else act_(Action::start);
-                break;
             case Phase::error:
-                resume_after_unlock_ = false;
                 act_(Action::start);
                 break;
             case Phase::request: act_(Action::accept); break;
             default:
-                resume_after_unlock_ = false;
                 act_(Action::stop);
                 break;
             }
@@ -476,7 +560,7 @@ class Window {
         BitBlt(dc, 0, 0, pw, ph, frame_dib_.dc, 0, 0, SRCCOPY);
         RECT cr{};
         if (GetClientRect(hwnd_, &cr) && (cr.right > pw || cr.bottom > ph)) {
-            HBRUSH fill = CreateSolidBrush(RGB(0x0A, 0x19, 0x26));
+            HBRUSH fill = CreateSolidBrush(RGB(0x1A, 0x1A, 0x3E));
             if (cr.right > pw) {
                 RECT right_strip{pw, 0, cr.right, cr.bottom};
                 FillRect(dc, &right_strip, fill);
@@ -496,7 +580,7 @@ class Window {
             DwmSetWindowAttribute(hwnd_, 20, &dark, sizeof(dark));
             DWORD corner = 2;
             DwmSetWindowAttribute(hwnd_, 33, &corner, sizeof(corner));
-            COLORREF border = RGB(0x34, 0x52, 0x6C);
+            COLORREF border = RGB(0x4A, 0x3F, 0x6B);
             DwmSetWindowAttribute(hwnd_, 34, &border, sizeof(border));
             for (auto id : controls) {
                 HWND b = CreateWindow(L"BUTTON", L"", WS_CHILD | BS_OWNERDRAW | WS_TABSTOP,
@@ -513,9 +597,36 @@ class Window {
             }
             update(true);
             taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
+            ChangeWindowMessageFilterEx(hwnd_, show_window_message, MSGFLT_ALLOW, nullptr);
+            if (taskbar_created_) {
+                ChangeWindowMessageFilterEx(hwnd_, taskbar_created_, MSGFLT_ALLOW, nullptr);
+            }
+            migrate_autostart_if_needed();
+            DragAcceptFiles(hwnd_, TRUE);
             tray_.init(hwnd_, instance_);
             tray_.add(panel_.view);
             return SetTimer(hwnd_, refresh_timer, 130, nullptr) ? 0 : -1;
+        }
+        case WM_DROPFILES: {
+            HDROP drop = reinterpret_cast<HDROP>(w);
+            const UINT count = DragQueryFileW(drop, 0xffffffffu, nullptr, 0);
+            std::vector<std::wstring> paths;
+            for (UINT i = 0; i < count; ++i) {
+                const UINT len = DragQueryFileW(drop, i, nullptr, 0);
+                if (!len) continue;
+                std::wstring path(len, L'\0');
+                if (DragQueryFileW(drop, i, path.data(), len + 1) == len) {
+                    std::error_code ec;
+                    if (std::filesystem::is_regular_file(path, ec)) paths.push_back(std::move(path));
+                }
+            }
+            DragFinish(drop);
+            if (!paths.empty() && panel_.view.phase == Phase::active && files_.send_files) {
+                files_.send_files(std::move(paths));
+            } else if (!paths.empty()) {
+                tray_.notify(L"无法发送文件", L"请先等待设备建立连接");
+            }
+            return 0;
         }
         case WM_NCACTIVATE:
             return TRUE;
@@ -550,9 +661,10 @@ class Window {
             }
             const int h = cap_hit(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             if (h != cap_hover_) {
+                const int prev = cap_hover_;
                 cap_hover_ = h;
-                const RECT cap_rc = caption_rect();
-                InvalidateRect(hwnd_, &cap_rc, FALSE);
+                invalidate_hit(prev);
+                invalidate_hit(h);
             }
             if (!mouse_tracked_) {
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
@@ -563,9 +675,9 @@ class Window {
         case WM_MOUSELEAVE:
             mouse_tracked_ = false;
             if (cap_hover_ != 0) {
+                const int prev = cap_hover_;
                 cap_hover_ = 0;
-                const RECT cap_rc = caption_rect();
-                InvalidateRect(hwnd_, &cap_rc, FALSE);
+                invalidate_hit(prev);
             }
             return 0;
         case WM_LBUTTONDOWN: {
@@ -573,8 +685,7 @@ class Window {
             if (h != 0) {
                 cap_press_ = h;
                 SetCapture(hwnd_);
-                const RECT cap_rc = caption_rect();
-                InvalidateRect(hwnd_, &cap_rc, FALSE);
+                invalidate_hit(h);
                 return 0;
             }
             POINT screen_pt{};
@@ -600,11 +711,11 @@ class Window {
                 cap_press_ = 0;
                 if (GetCapture() == hwnd_) ReleaseCapture();
                 const int h = cap_hit(GET_X_LPARAM(l), GET_Y_LPARAM(l));
-                const RECT cap_rc = caption_rect();
-                InvalidateRect(hwnd_, &cap_rc, FALSE);
+                invalidate_hit(p);
                 if (p == h) {
                     if (h == 1) ShowWindow(hwnd_, SW_MINIMIZE);
                     else if (h == 2) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                    else if (h == 4) open_settings_popup();
                 }
                 return 0;
             }
@@ -616,9 +727,9 @@ class Window {
                 sync_video_timer();
             }
             if (cap_press_ != 0) {
+                const int prev = cap_press_;
                 cap_press_ = 0;
-                const RECT cap_rc = caption_rect();
-                InvalidateRect(hwnd_, &cap_rc, FALSE);
+                invalidate_hit(prev);
             }
             return 0;
         case WM_CLOSE:
@@ -633,13 +744,16 @@ class Window {
         case WM_ENDSESSION:
             if (w) {
                 quitting_ = true;
-                resume_after_unlock_ = false;
                 act_(Action::stop);
                 tray_.remove();
             }
             return 0;
         case show_window_message:
             show_window();
+            if (!quitting_ && GetForegroundWindow() != hwnd_) {
+                FLASHWINFO blink{sizeof(blink), hwnd_, FLASHW_TRAY, 4, 0};
+                FlashWindowEx(&blink);
+            }
             return 0;
         case tray_message:
             switch (LOWORD(l)) {
@@ -669,10 +783,22 @@ class Window {
             break;
         case WM_TIMER:
             if (w == refresh_timer) {
+                if (!tray_.added() && !quitting_) {
+                    const ULONGLONG now = GetTickCount64();
+                    if (last_tray_retry_ == 0 || now - last_tray_retry_ >= 1000) {
+                        last_tray_retry_ = now;
+                        tray_.add(panel_.view);
+                    }
+                }
                 update();
             } else if (w == video_timer) {
-                if (!IsIconic(hwnd_) && IsWindowVisible(hwnd_) && !modal_open_ && !moving_ && !dragging_ &&
-                    panel_.view.phase != Phase::active && backdrop_.advance_frame(dpi_, panel_)) {
+                if (!IsIconic(hwnd_) && IsWindowVisible(hwnd_) && !modal_open_ &&
+                    !moving_ && !dragging_ && panel_.view.phase != Phase::active &&
+                    backdrop_.advance_frame(dpi_, panel_)) {
+                    const ULONGLONG now = GetTickCount64();
+                    if (orbit_last_tick_ && now >= orbit_last_tick_) orbit_ms_ += now - orbit_last_tick_;
+                    orbit_last_tick_ = now;
+                    panel_.orbit_phase = double(orbit_ms_ % 24000ULL) / 24000.0;
                     RedrawWindow(hwnd_, nullptr, nullptr,
                                  RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_NOERASE);
                 } else {
@@ -694,24 +820,20 @@ class Window {
                 switch (LOWORD(w)) {
                 case cmd_open: show_window(); break;
                 case cmd_toggle:
-                    resume_after_unlock_ = false;
-                    if (panel_.view.phase == Phase::idle && panel_.view.server_id.empty()) {
-                        show_window();
-                        open_server_dialog();
-                    } else if (panel_.view.phase == Phase::idle || panel_.view.phase == Phase::error) {
+                    if (panel_.view.phase == Phase::idle || panel_.view.phase == Phase::error) {
                         act_(Action::start);
                     } else if (panel_.view.phase != Phase::stopping) {
                         act_(Action::stop);
                     }
                     break;
                 case cmd_autostart: set_autostart(!autostart_enabled()); break;
-                case cmd_configure_server:
-                    show_window();
-                    select_server();
-                    break;
+                case cmd_autostart_silent: set_autostart_silent(!autostart_silent()); break;
+                case cmd_bypass_proxy: act_(Action::toggle_bypass_proxy); break;
+                case cmd_send_file: pick_and_send_files(); break;
+                case cmd_open_downloads: if (files_.open_downloads) files_.open_downloads(); break;
+                case cmd_configure_server: show_window(); select_server(); break;
                 case cmd_exit:
                     quitting_ = true;
-                    resume_after_unlock_ = false;
                     DestroyWindow(hwnd_);
                     break;
                 }
@@ -737,24 +859,23 @@ class Window {
             return TRUE;
         case WM_WTSSESSION_CHANGE:
             if (w == WTS_SESSION_LOCK) {
-                resume_after_unlock_ = panel_.view.phase == Phase::starting ||
-                                       panel_.view.phase == Phase::waiting ||
-                                       panel_.view.phase == Phase::active;
-                act_(Action::stop);
+                act_(Action::session_lock);
             } else if (w == WTS_CONSOLE_DISCONNECT || w == WTS_REMOTE_DISCONNECT ||
                        w == WTS_SESSION_LOGOFF) {
-                resume_after_unlock_ = false;
                 act_(Action::stop);
-            } else if (w == WTS_SESSION_UNLOCK && resume_after_unlock_) {
-                if (panel_.view.phase != Phase::stopping) {
-                    resume_after_unlock_ = false;
-                    act_(Action::start);
-                }
+            } else if (w == WTS_SESSION_UNLOCK) {
+                act_(Action::session_unlock);
             }
             return 0;
+        case WM_HOTKEY:
+            if (w == kDisconnectHotkeyId && panel_.view.phase == Phase::active) {
+                act_(Action::stop);
+                tray_.notify(L"已断开远程连接", L"已通过快捷键 Ctrl+Alt+Shift+D 断开");
+                return 0;
+            }
+            break;
         case WM_POWERBROADCAST:
             if (w == PBT_APMSUSPEND) {
-                resume_after_unlock_ = false;
                 act_(Action::stop);
             }
             return TRUE;
@@ -766,6 +887,10 @@ class Window {
                 KillTimer(hwnd_, video_timer);
                 video_running_ = false;
             }
+            if (disconnect_hotkey_) {
+                UnregisterHotKey(hwnd_, kDisconnectHotkeyId);
+                disconnect_hotkey_ = false;
+            }
             tray_.remove();
             WTSUnRegisterSessionNotification(hwnd_);
             act_(Action::stop);
@@ -773,7 +898,8 @@ class Window {
             PostQuitMessage(0);
             return 0;
         }
-        if (taskbar_created_ && msg == taskbar_created_) {
+        if (taskbar_created_ && msg == taskbar_created_ && !quitting_) {
+            last_tray_retry_ = 0;
             tray_.force_reset();
             tray_.add(panel_.view);
             return 0;
@@ -793,13 +919,13 @@ class Window {
 
 public:
     Window(std::function<View()> poll, std::function<bool(Action)> act, bool start_hidden = false,
-           TrustManager trust = {}, ServerManager servers = {})
+           TrustManager trust = {}, FileActions files = {}, ServerManager servers = {})
         : start_hidden_(start_hidden), poll_(std::move(poll)), act_(std::move(act)),
-          trust_(std::move(trust)), servers_(std::move(servers)) {}
+          trust_(std::move(trust)), files_(std::move(files)), servers_(std::move(servers)) {}
 
     int run(HINSTANCE instance) {
         instance_ = instance;
-        HBRUSH bg_brush = CreateSolidBrush(RGB(0x0A, 0x19, 0x26));
+        HBRUSH bg_brush = CreateSolidBrush(RGB(0x1A, 0x1A, 0x3E));
         WNDCLASS cls{};
         cls.hInstance = instance;
         cls.lpfnWndProc = dispatch;
@@ -817,7 +943,8 @@ public:
             if (bg_brush) DeleteObject(bg_brush);
             return 1;
         }
-        ShowWindow(hwnd_, (start_hidden_ && tray_.added()) ? SW_HIDE : SW_SHOWNORMAL);
+        ShowWindow(hwnd_, start_hidden_ ? SW_HIDE : SW_SHOWNORMAL);
+        if (start_hidden_) backdrop_.trim_surfaces();
         sync_video_timer();
 
         MSG msg;
@@ -852,7 +979,7 @@ public:
 
 namespace sailframe {
 int run_window(HINSTANCE instance, std::function<View()> poll, std::function<bool(Action)> act,
-               bool start_hidden, TrustManager trust, ServerManager servers) {
+               bool start_hidden, TrustManager trust, FileActions files, ServerManager servers) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     Gdiplus::GdiplusStartupInput options;
@@ -862,7 +989,7 @@ int run_window(HINSTANCE instance, std::function<View()> poll, std::function<boo
         return 1;
     }
     int result = ui::Window(std::move(poll), std::move(act), start_hidden,
-                            std::move(trust), std::move(servers)).run(instance);
+                            std::move(trust), std::move(files), std::move(servers)).run(instance);
     Gdiplus::GdiplusShutdown(token);
     if (SUCCEEDED(com_hr)) CoUninitialize();
     return result;

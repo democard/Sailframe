@@ -13,6 +13,8 @@ struct View {
     std::wstring server, server_id, server_name, id, password, remote, route, message;
     int rtt = -1, fps = 0;
     bool trustable = false;
+    uint64_t notice_seq = 0;
+    std::wstring notice_title, notice_body;
 };
 
 struct TrustedItem {
@@ -25,6 +27,11 @@ struct TrustedItem {
 struct TrustManager {
     std::function<std::vector<TrustedItem>()> list;
     std::function<int(const std::vector<std::pair<std::string, std::string>>&)> remove;
+};
+
+struct FileActions {
+    std::function<void(std::vector<std::wstring>)> send_files;
+    std::function<void()> open_downloads;
 };
 
 struct ServerItem {
@@ -48,10 +55,12 @@ struct ServerManager {
     std::function<bool(const std::wstring& id)> remove_custom;
 };
 
-enum class Action { start, stop, accept, reject, clear_trust };
+enum class Action { start, stop, accept, reject, clear_trust,
+                    session_lock, session_unlock, toggle_bypass_proxy };
 
 constexpr UINT show_window_message = WM_APP + 2;
 
 int run_window(HINSTANCE, std::function<View()> poll, std::function<bool(Action)> act,
-               bool start_hidden = false, TrustManager trust = {}, ServerManager servers = {});
+               bool start_hidden = false, TrustManager trust = {},
+               FileActions files = {}, ServerManager servers = {});
 } // namespace sailframe

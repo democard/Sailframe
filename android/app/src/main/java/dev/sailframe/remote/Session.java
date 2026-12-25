@@ -18,7 +18,7 @@ import dev.sailframe.remote.engine.Login;
 import dev.sailframe.remote.input.Controls;
 import dev.sailframe.remote.input.TouchFrame;
 import dev.sailframe.remote.video.StreamSurface;
-import java.util.StringJoiner;
+import java.util.Collections;
 
 /** Session-owned views and resources. Late callbacks cannot act on a new connection. */
 final class Session extends FrameLayout
@@ -35,14 +35,20 @@ final class Session extends FrameLayout
     private final LinearLayout cover;
     private final ProgressBar progress;
     private final TextView message;
-    private boolean supportsTouch, supportsText, exactCapture, supportsPrivacyScreen, privacyScreenEnabled;
+    private boolean supportsTouch, supportsText, exactCapture, supportsPrivacyScreen, privacyScreenEnabled,
+            autoPrivacyPending, supportsAudio, audioEnabled, hostMuted, supportsFileTransfer,
+            supportsPowerControl;
+    private java.util.List<String> pendingWolMacs;
     private int width, height;
     private int decoded = -1, latency = -1;
     private long inboundVideoBps = -1, inboundVideoPackets = -1;
+    private long pendingReplaced = -1, submitFailed = -1;
     private float inboundVideoLoss = -1;
     private String transport = "", decoder = "";
     private String remoteRate = "等待电脑确认";
-    private boolean foreground, connected, awaitingApproval, windows, firstSwap, live, closed;
+    private boolean foreground, connected, awaitingApproval, windows, firstSwap, live, closed,
+            backgrounded, inPip;
+    private PointerIcon hiddenCursor;
     private WifiManager.WifiLock wifiLock;
     private Runnable pendingConnect;
 
@@ -61,6 +67,8 @@ final class Session extends FrameLayout
         app = activity;
         ui = activity.ui;
         link = new Link(app, this);
+        audioEnabled = app.prefs.remoteAudio();
+        hostMuted = app.prefs.hostMuted();
         controls = new Controls(this);
         controls.attach(app.getWindow());
         controls.options(app.prefs.tabletFn(), app.prefs.rightAltEsc());
@@ -106,6 +114,27 @@ final class Session extends FrameLayout
         super.onLayout(changed, l, t, r, b);
         orb.place(r - l, b - t);
         hud.clampToParent(r - l, b - t);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && bounds.getWidth() > 0 && bounds.getHeight() > 0) {
+            int edgePx = ui.dp(24);
+            int maxHeightPx = ui.dp(200);
+            int left = bounds.getLeft();
+            int top = bounds.getTop();
+            int right = bounds.getRight();
+            int bottom = bounds.getBottom();
+            setSystemGestureExclusionRects(Collections.singletonList(new Rect(
+                    Math.max(left, right - edgePx),
+                    Math.max(top, bottom - maxHeightPx),
+                    right,
+                    bottom)));
+        }
+    }
+
+    @Override public PointerIcon onResolvePointerIcon(MotionEvent event, int pointerIndex) {
+        if (!live || !foreground || closed) return super.onResolvePointerIcon(event, pointerIndex);
+        if (hiddenCursor == null) {
+            hiddenCursor = PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_NULL);
+        }
+        return hiddenCursor;
     }
 
     private void buildProgress() {
@@ -141,9 +170,15 @@ final class Session extends FrameLayout
     }
 
     void connect(Login login) {
+        ServerProfile profile = app.prefs.profile();
+        if (profile == null) {
+            error("请先配置信令服务器");
+            return;
+        }
         postDelayed(timeout, 58000);
-        link.connectWith(app.prefs.profile(), id, login, app.prefs.quality(),
-                app.prefs.fps(), app.prefs.videoPreference(), app.prefs.routeMode());
+        link.connectWith(profile, id, login, app.prefs.quality(),
+                app.prefs.fps(), app.prefs.videoPreference(), app.prefs.routeMode(),
+                app.prefs.bypassProxy());
         input(app.hasWindowFocus());
     }
 
@@ -158,7 +193,9 @@ final class Session extends FrameLayout
 
     void input(boolean on) {
         foreground = on;
-        controls.active(on && live && windows && !closed);
+        boolean active = on && live && windows && !closed && !inPip;
+        controls.active(active);
+        bounds.setCaptureAllowed(active);
     }
 
     boolean dispatchPhysical(KeyEvent event) {
@@ -169,14 +206,61 @@ final class Session extends FrameLayout
         return live;
     }
 
-    void video(int quality, int fps) {
-        video(quality, fps, app.prefs.videoPreference());
+    boolean hasConnected() {
+        return connected && windows && !closed;
+    }
+
+    int streamWidth() {
+        return width;
+    }
+
+    int streamHeight() {
+        return height;
+    }
+
+    void suppressMenuDismissClick() {
+        bounds.suppressMouseBriefly();
+    }
+
+    void requestFit() {
+        post(() -> {
+            fit(getWidth(), getHeight());
+            requestLayout();
+        });
+    }
+
+    void setBackgrounded(boolean bg) {
+        backgrounded = bg;
+        if (bg) {
+            removeCallbacks(timeout);
+            return;
+        }
+        if (!closed && connected && !firstSwap && !awaitingApproval) {
+            stage("正在恢复画面");
+            removeCallbacks(timeout);
+            postDelayed(timeout, 20000);
+            link.refreshPicture();
+        }
+    }
+
+    void setInPip(boolean pip) {
+        inPip = pip;
+        if (pip) {
+            orb.setVisibility(GONE);
+            hud.setVisibility(GONE);
+        } else if (live) {
+            orb.setVisibility(VISIBLE);
+            hud.setVisibility(app.prefs.hud() ? VISIBLE : GONE);
+        }
+        input(foreground);
+        requestFit();
     }
 
     void video(int quality, int fps, int preference) {
         video.rate(fps);
         remoteRate = "等待电脑确认";
         link.video(quality, fps, preference);
+        app.sessionInfoChanged();
     }
 
     void send(String s) {
@@ -193,12 +277,16 @@ final class Session extends FrameLayout
         live = true;
         removeCallbacks(timeout);
         cover.setVisibility(GONE);
-        orb.setVisibility(VISIBLE);
+        orb.setVisibility(inPip ? GONE : VISIBLE);
         refreshHud();
-        hud.setVisibility(app.prefs.hud() ? VISIBLE : GONE);
+        hud.setVisibility(!inPip && app.prefs.hud() ? VISIBLE : GONE);
         removeCallbacks(statsTick);
         postDelayed(statsTick, 1000);
         app.prefs.rememberConnection(id, link.sealedAccess());
+        if (pendingWolMacs != null && !pendingWolMacs.isEmpty()) {
+            app.prefs.saveWolMacs(id, pendingWolMacs);
+        }
+        app.onSessionLive(id);
         input(foreground);
     }
 
@@ -274,13 +362,20 @@ final class Session extends FrameLayout
 
     void togglePrivacyScreen() {
         if (live && !closed && supportsPrivacyScreen) {
-            link.privacyScreen(!privacyScreenEnabled);
+            boolean next = !privacyScreenEnabled;
+            app.prefs.privacyScreen(next);
+            autoPrivacyPending = false;
+            link.privacyScreen(next);
         }
     }
 
     @Override
     public void privacyScreenSupported(boolean supported) {
         supportsPrivacyScreen = supported;
+        if (supported && app.prefs.privacyScreen() && !privacyScreenEnabled) {
+            autoPrivacyPending = true;
+            link.privacyScreen(true);
+        }
         app.sessionInfoChanged();
     }
 
@@ -289,17 +384,145 @@ final class Session extends FrameLayout
         boolean previous = privacyScreenEnabled;
         privacyScreenEnabled = enabled;
         app.sessionInfoChanged();
-        if (!accepted) app.note("当前电脑不支持隐私屏");
-        else if (enabled != previous) app.note(enabled ? "电脑隐私屏已开启" : "电脑隐私屏已关闭");
+        if (!accepted) {
+            autoPrivacyPending = false;
+            app.note("当前电脑不支持隐私屏");
+        } else if (enabled && autoPrivacyPending) {
+            autoPrivacyPending = false;
+            app.note("已自动开启电脑隐私屏");
+        } else if (!enabled && previous && app.prefs.privacyScreen()) {
+            app.note("电脑端已退出隐私屏");
+        } else if (enabled != previous) {
+            app.note(enabled ? "电脑隐私屏已开启" : "电脑隐私屏已关闭");
+        }
+    }
+
+    boolean supportsFileTransfer() {
+        return supportsFileTransfer;
+    }
+
+    void sendFile(android.net.Uri uri) {
+        if (!closed && supportsFileTransfer) link.sendFile(uri);
+    }
+
+    void cancelFileTransfer(int id) {
+        link.cancelFileTransfer(id);
+    }
+
+    java.util.List<dev.sailframe.remote.engine.FileTransfer.TransferItem> fileTransfers() {
+        return link.fileTransfers();
+    }
+
+    @Override
+    public void fileTransferSupported(boolean supported) {
+        supportsFileTransfer = supported;
+        app.sessionInfoChanged();
+    }
+
+    @Override
+    public void fileTransfersChanged(java.util.List<dev.sailframe.remote.engine.FileTransfer.TransferItem> items) {
+        app.sessionInfoChanged();
+    }
+
+    @Override
+    public void fileReceived(String name, android.net.Uri uri) {
+        app.note("已收到文件：" + name);
+        app.sessionInfoChanged();
+    }
+
+    boolean supportsAudio() {
+        return supportsAudio;
+    }
+
+    boolean audioEnabled() {
+        return audioEnabled;
+    }
+
+    boolean hostMuted() {
+        return hostMuted;
+    }
+
+    void setAudioEnabled(boolean enabled) {
+        if (closed || !supportsAudio) return;
+        audioEnabled = enabled;
+        app.prefs.remoteAudio(enabled);
+        link.audioControl(enabled, hostMuted);
+        app.sessionInfoChanged();
+    }
+
+    void setHostMuted(boolean muted) {
+        if (closed || !supportsAudio) return;
+        hostMuted = muted;
+        app.prefs.hostMuted(muted);
+        link.audioControl(audioEnabled, muted);
+        app.sessionInfoChanged();
+    }
+
+    @Override
+    public void audioSupported(boolean supported) {
+        supportsAudio = supported;
+        if (supported) {
+            link.audioControl(audioEnabled, hostMuted);
+        }
+        app.sessionInfoChanged();
+    }
+
+    @Override
+    public void audioStateChanged(boolean enabled, boolean muted, boolean accepted) {
+        boolean prevAudio = audioEnabled;
+        boolean prevMuted = hostMuted;
+        audioEnabled = enabled;
+        hostMuted = muted;
+        app.prefs.remoteAudio(enabled);
+        app.prefs.hostMuted(muted);
+        app.sessionInfoChanged();
+        if (!accepted) {
+            app.note("当前电脑不支持该声音控制");
+        } else if (muted != prevMuted) {
+            app.note(muted ? "被控端声音已关闭" : "被控端声音已开启");
+        } else if (enabled != prevAudio) {
+            app.note(enabled ? "控制端声音已开启" : "控制端声音已关闭");
+        }
+    }
+
+    boolean supportsPowerControl() {
+        return supportsPowerControl;
+    }
+
+    void powerControl(String action) {
+        if (live && !closed && supportsPowerControl) link.powerControl(action);
+    }
+
+    @Override
+    public void powerControlSupported(boolean supported) {
+        supportsPowerControl = supported;
+        app.sessionInfoChanged();
+    }
+
+    @Override
+    public void wolMacs(java.util.List<String> macs) {
+        pendingWolMacs = macs;
+        if (live) app.prefs.saveWolMacs(id, macs);
+    }
+
+    @Override
+    public void powerStateChanged(String action, boolean accepted) {
+        if (!accepted) {
+            app.note("电脑拒绝了电源操作");
+            return;
+        }
+        String note = switch (action == null ? "" : action) {
+            case "lock" -> "已锁定电脑";
+            case "restart" -> "电脑正在重启…";
+            case "shutdown" -> "电脑正在关机…";
+            default -> "电源指令已执行";
+        };
+        app.note(note);
     }
 
     @Override
     public void captureFpsSupported(boolean supported) {
         exactCapture = supported;
-    }
-
-    boolean exactCapture() {
-        return exactCapture;
     }
 
     @Override
@@ -310,6 +533,7 @@ final class Session extends FrameLayout
             height = h;
             video.streamSize(w, h);
             fit(getWidth(), getHeight());
+            app.updatePipParams();
         }
         reveal();
     }
@@ -317,8 +541,6 @@ final class Session extends FrameLayout
     private void fit(int w, int h) {
         if (width <= 0 || height <= 0 || w <= 0 || h <= 0) return;
         LayoutParams p = (LayoutParams) bounds.getLayoutParams();
-        // Preserve the desktop's aspect ratio. The unused margins are not part
-        // of the remote display and DesktopView clamps pointer hover to its edge.
         float scale = Math.min((float) w / width, (float) h / height);
         int fittedWidth = Math.max(1, Math.round(width * scale));
         int fittedHeight = Math.max(1, Math.round(height * scale));
@@ -328,6 +550,24 @@ final class Session extends FrameLayout
             p.height = fittedHeight;
             bounds.setLayoutParams(p);
         }
+        if (fittedWidth + 1 >= w && fittedHeight + 1 >= h) bounds.releaseCapture();
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        int w = MeasureSpec.getSize(widthMeasureSpec);
+        int h = MeasureSpec.getSize(heightMeasureSpec);
+        if (width > 0 && height > 0 && w > 0 && h > 0) {
+            LayoutParams p = (LayoutParams) bounds.getLayoutParams();
+            float scale = Math.min((float) w / width, (float) h / height);
+            int fittedWidth = Math.max(1, Math.round(width * scale));
+            int fittedHeight = Math.max(1, Math.round(height * scale));
+            if (p.width != fittedWidth || p.height != fittedHeight) {
+                p.width = fittedWidth;
+                p.height = fittedHeight;
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
     }
 
     @Override
@@ -348,6 +588,12 @@ final class Session extends FrameLayout
     @Override
     public void cursor(CursorState state) {
         bounds.synchronize(state);
+    }
+
+    @Override
+    public void presentationTotals(long pendingReplaced, long submitFailed) {
+        this.pendingReplaced = pendingReplaced;
+        this.submitFailed = submitFailed;
     }
 
     @Override
@@ -376,6 +622,7 @@ final class Session extends FrameLayout
                 + " surface_swap_fps=" + video.presentedFps() + " target_fps=" + app.prefs.fps()
                 + " panel_hz=" + panelHz + " rx_video_bps=" + inboundVideoBps
                 + " rx_video_packets=" + inboundVideoPackets + " rx_video_loss=" + inboundVideoLoss
+                + " pending_replaced_total=" + pendingReplaced + " submit_failed_total=" + submitFailed
                 + " codec=" + decoder + " route=" + transport + " rtt_ms=" + latency;
     }
 
@@ -393,15 +640,6 @@ final class Session extends FrameLayout
                 inboundVideoBps, inboundVideoPackets, inboundVideoLoss);
     }
 
-    String summary() {
-        StringJoiner info = new StringJoiner("  ·  ");
-        if (!transport.isEmpty()) info.add(transport);
-        if (latency >= 0) info.add(latency + " ms");
-        if (width > 0) info.add(width + "×" + height);
-        info.add("送屏 " + video.presentedFps() + " FPS");
-        return supportsTouch ? info.toString() : info + "\n电脑未提供原生触控";
-    }
-
     String rateDetails() {
         String incoming = decoded < 0 ? "—" : String.valueOf(decoded);
         return remoteRate + "  ·  解码 " + incoming + "  ·  送屏 " + video.presentedFps();
@@ -410,10 +648,12 @@ final class Session extends FrameLayout
     @Override
     public void videoApplied(int quality, int fps, boolean accepted) {
         remoteRate = accepted ? (exactCapture ? "采集上限 " : "电脑已确认 ") + fps + " FPS" : "电脑未确认";
+        app.sessionInfoChanged();
         if (!accepted) app.note("平板已设上限，电脑未确认画质和帧率");
     }
 
     private void hideForSurfaceLoss() {
+        bounds.setCaptureAllowed(false);
         controls.active(false);
         firstSwap = false;
         live = false;
@@ -421,9 +661,9 @@ final class Session extends FrameLayout
         hud.setVisibility(GONE);
         orb.setVisibility(GONE);
         cover.setVisibility(VISIBLE);
-        if (!awaitingApproval) {
+        removeCallbacks(timeout);
+        if (!awaitingApproval && !backgrounded) {
             stage("正在恢复画面");
-            removeCallbacks(timeout);
             postDelayed(timeout, 20000);
         }
     }

@@ -22,11 +22,7 @@ add_test(NAME p2p_room_contract COMMAND p2p_room_contract)
 
 # Inspect the GObject type, not an ICE agent instance: no sockets or candidate
 # gathering. Headers must correspond to the nice.lib exported by this SDK.
-set(_default_xmake_pkg_root "$ENV{XMAKE_GLOBALDIR}/.xmake/packages")
-if(NOT EXISTS "${_default_xmake_pkg_root}")
-  set(_default_xmake_pkg_root "$ENV{USERPROFILE}/.xmake/packages")
-endif()
-set(SAILFRAME_PACKAGE_ROOT "${_default_xmake_pkg_root}" CACHE PATH
+set(SAILFRAME_PACKAGE_ROOT "D:/xmake_global/.xmake/packages" CACHE PATH
     "Installed dependency headers matching the exported Windows SDK")
 file(GLOB glib_headers "${SAILFRAME_PACKAGE_ROOT}/g/glib/*/*/include/glib-2.0")
 file(GLOB glib_config "${SAILFRAME_PACKAGE_ROOT}/g/glib/*/*/lib/glib-2.0/include")

@@ -9,13 +9,14 @@
 #include <deque>
 #include <mutex>
 #include <string_view>
+#include <vector>
 
 namespace sailframe {
 struct ServerProfile;
 // One Room per click on Start. Terminal events close the gate immediately;
 // only the owning worker can consume events or tear down the RTC peer.
 struct Event {
-    enum Kind { login, online, link, path, packet, allow } kind;
+    enum Kind { login, online, link, path, packet, allow, send_files } kind;
     std::string remote, channel, data;
     bool encrypted = false;
     MiniRtcTraversalMode mode = MiniRtcTraversalUnknown;
@@ -23,7 +24,9 @@ struct Event {
     int rtt = -1;
     double rtt_ms = -1;
     std::uint32_t video_bitrate_bps{}, video_rtp_packets{};
+    std::uint32_t audio_bitrate_bps{}, audio_rtp_packets{};
     std::string video_encoder;
+    std::vector<std::wstring> files;
 };
 
 class Room {
@@ -35,6 +38,7 @@ public:
     View snapshot();
     void publish(const View& state);
     void accept();
+    void queue_send_files(std::vector<std::wstring> paths);
     void finish(const wchar_t* reason = L"", bool error = false);
     void closed();
     bool next(Event& event, Time until);
@@ -53,6 +57,7 @@ private:
     std::mutex mutex_;
     std::condition_variable ready_;
     std::deque<Event> pending_;
+    std::deque<Event> file_pending_;
     std::atomic_bool stopped_{false};
     std::atomic_bool remote_ended_{false};
     std::string guest_;

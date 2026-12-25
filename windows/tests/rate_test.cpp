@@ -26,6 +26,29 @@ void exact_rates() {
     require(slow.advance(390000) == 3 && slow.due() == 400000, "encoder stall");
     require(slow.wake(1039000) == 6 && slow.due() == 1039000, "late wake");
     require(slow.advance(1039000) == 0 && slow.due() == 1139000, "catch-up burst");
+    detail::Timeline tight(10000000, 144, 0);
+    for (int i = 1; i <= 1000; ++i) {
+        const Tick done = i * 70000; // 7 ms, just above 1/144 s.
+        require(tight.advance(done) == 0 && tight.due() == done, "near-period callback skipped");
+    }
+    const auto anchor = tight.due();
+    require(tight.advance(anchor) == 0 && tight.due() >= anchor + 69444,
+            "fast callback after overrun caused a burst");
+    detail::Timeline boundary(10000000, 100, 0);
+    require(boundary.advance(100000) == 0 && boundary.due() == 100000, "exact period skipped");
+    require(boundary.advance(250000) == 0 && boundary.due() == 250000, "half-period tolerance");
+    require(boundary.advance(400001) == 1 && boundary.due() == 450000, "late work not skipped");
+    detail::Timeline stalled(10000000, 144, 0);
+    require(stalled.advance(140000) == 1 && stalled.due() == 140000,
+            "14 ms callback at 144 fps waited for a third slot");
+    require(stalled.advance(140000) == 0 && stalled.due() == 209445,
+            "lost rational phase or replayed an expired slot");
+    detail::Timeline multi(10000000, 100, 0);
+    require(multi.advance(300000) == 2 && multi.due() == 300000, "exact third deadline");
+    require(multi.advance(550000) == 1 && multi.due() == 550000, "second deadline tolerance");
+    require(multi.advance(800001) == 2 && multi.due() == 850000, "past second deadline tolerance");
+    require(multi.advance(100850000) == 999 && multi.due() == 100850000,
+            "long pause replayed expired slots");
     for (int invalid : {-2, 0, 145, 10000}) {
         try {
             FramePump pump(invalid);

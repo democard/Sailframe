@@ -1,7 +1,9 @@
 #pragma once
 #include "room.h"
 #include "server.h"
+#include <string>
 #include <thread>
+#include <vector>
 
 namespace sailframe {
 // Only the window thread constructs and destroys a session.
@@ -12,6 +14,7 @@ public:
     View snapshot() { return room_.snapshot(); }
     bool remote_ended() const { return room_.remote_ended(); }
     void act(Action action);
+    void send_files(std::vector<std::wstring> paths);
 private:
     void run();
     ServerProfile profile_;

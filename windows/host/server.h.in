@@ -71,10 +71,18 @@ inline const std::vector<ServerProfile>& builtin_server_profiles() {
     static const std::vector<ServerProfile> profiles = [] {
         std::vector<ServerProfile> list;
         if constexpr (has_builtin_servers) {
-            list.push_back(make_server_profile("primary", L"主服务器", "@serverHost@",
-                                               @serverPort@, "@serverCaPin@", true));
-            list.push_back(make_server_profile("secondary", L"备用服务器", "@secondaryHost@",
-                                               @secondaryPort@, "@secondaryCaPin@", true));
+            constexpr std::string_view primary_host = "@serverHost@";
+            if (!primary_host.empty()) {
+                list.push_back(make_server_profile("primary", L"@serverName@",
+                                                   std::string(primary_host),
+                                                   @serverPort@, "@serverCaPin@", true));
+            }
+            constexpr std::string_view secondary_host = "@secondaryHost@";
+            if (!secondary_host.empty()) {
+                list.push_back(make_server_profile("secondary", L"@secondaryName@",
+                                                   std::string(secondary_host),
+                                                   @secondaryPort@, "@secondaryCaPin@", true));
+            }
         }
         return list;
     }();

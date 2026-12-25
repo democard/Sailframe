@@ -12,6 +12,35 @@ public class NetworkStatsTest {
         assertEquals(920, stats.videoPackets);
         assertEquals(.025f, stats.videoLoss, .00001f);
         assertEquals("OMX.hisi.video.decoder.hevc", stats.decoder);
+        assertEquals(-1, stats.pendingReplaced);
+        assertEquals(-1, stats.submitFailed);
+    }
+
+    @Test public void presentationTotalsAllowEmptyDecoderAndLargeCounts() {
+        NetworkStats stats = NetworkStats.parse("100\t20\t0.1\t\t4294967297\t0");
+
+        assertEquals("", stats.decoder);
+        assertEquals(4_294_967_297L, stats.pendingReplaced);
+        assertEquals(0, stats.submitFailed);
+        assertEquals(20, stats.videoPackets);
+    }
+
+    @Test public void malformedTotalsAreIndependentOfTheOtherFields() {
+        NetworkStats stats = NetworkStats.parse("100\t20\t0.1\tHEVC\tbad\t3");
+
+        assertEquals(-1, stats.pendingReplaced);
+        assertEquals(3, stats.submitFailed);
+        assertEquals(100, stats.videoBps);
+        assertEquals("HEVC", stats.decoder);
+        assertEquals(-1, NetworkStats.parse("100\t20\t0\tHEVC\t1\t-2").submitFailed);
+    }
+
+    @Test public void malformedTransportDoesNotMaskPresentationTotals() {
+        NetworkStats stats = NetworkStats.parse("bad\t20\t0\tHEVC\t3\t2");
+
+        assertEquals(-1, stats.videoPackets);
+        assertEquals(3, stats.pendingReplaced);
+        assertEquals(2, stats.submitFailed);
     }
 
     @Test public void malformedNumbersDoNotHideTheDecoder() {
@@ -29,6 +58,8 @@ public class NetworkStatsTest {
         assertEquals(-1, stats.videoBps);
         assertEquals(-1, stats.videoPackets);
         assertEquals("HEVC", stats.decoder);
+        assertEquals(-1, stats.pendingReplaced);
+        assertEquals(-1, stats.submitFailed);
     }
 
     @Test public void unexpectedTabCountIsNotDisplayedAsCodecText() {

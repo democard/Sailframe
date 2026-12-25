@@ -24,6 +24,12 @@ class Video final {
   void setDisplayHz(int hz);
   void vsync(int64_t frame_time_ns);
   void offer(const MiniRtcVideoFrame& frame);
+  // Session totals survive Surface changes. A switch is not a replacement.
+  struct Stats {
+    uint64_t pending_replaced = 0;
+    uint64_t submit_failed = 0;
+  };
+  Stats stats() const;
   // Call before destroying the peer. The object must outlive its callbacks.
   void stop();
 

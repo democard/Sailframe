@@ -1,6 +1,7 @@
 #include "privacy_screen.h"
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
 #include <future>
 #include <utility>
 
@@ -8,7 +9,15 @@ namespace sailframe {
 namespace {
 constexpr wchar_t kClassName[] = L"Sailframe.PrivacyCurtain";
 constexpr UINT kCloseMsg = WM_APP + 1;
+constexpr UINT kRestackMsg = WM_APP + 2;
 constexpr UINT_PTR kTopmostTimer = 1;
+std::atomic<HWND> g_hook_hwnd{nullptr};
+
+void CALLBACK on_win_event(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+    if (HWND hwnd = g_hook_hwnd.load(std::memory_order_acquire)) {
+        PostMessageW(hwnd, kRestackMsg, 0, 0);
+    }
+}
 constexpr int kHotkeyId = 1;
 constexpr DWORD kExcludeFromCapture = 0x00000011u;
 
@@ -57,7 +66,7 @@ ATOM ensure_curtain_class(HINSTANCE instance) {
                     SetBkMode(dc, TRANSPARENT);
                     SetTextColor(dc, RGB(0x2E, 0x36, 0x40));
                     HGDIOBJ old_font = SelectObject(dc, ctx->font);
-                    DrawTextW(dc, L"隐私屏已开启 · Ctrl+Alt+Shift+B 退出", -1, &area,
+                    DrawTextW(dc, L"隐私屏已开启 · Ctrl+Alt+Shift+B 退出 · Ctrl+Alt+Shift+D 断开", -1, &area,
                               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                     SelectObject(dc, old_font);
                 }
@@ -67,12 +76,18 @@ ATOM ensure_curtain_class(HINSTANCE instance) {
             case WM_TIMER:
                 if (w != kTopmostTimer) break;
                 [[fallthrough]];
+            case kRestackMsg:
+                [[fallthrough]];
             case WM_DISPLAYCHANGE: {
                 const RECT r = virtual_bounds();
+                RECT cur{};
+                GetWindowRect(hwnd, &cur);
+                const bool resized = (cur.left != r.left || cur.top != r.top ||
+                                      cur.right != r.right || cur.bottom != r.bottom);
                 SetWindowPos(hwnd, HWND_TOPMOST, r.left, r.top,
                              r.right - r.left, r.bottom - r.top,
                              SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                if (msg == WM_DISPLAYCHANGE) InvalidateRect(hwnd, nullptr, FALSE);
+                if (msg == WM_DISPLAYCHANGE || resized) InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
             case WM_HOTKEY:
@@ -178,7 +193,14 @@ bool PrivacyScreen::set_enabled(bool enabled) {
         }
 
         RegisterHotKey(hwnd, kHotkeyId, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, 'B');
-        SetTimer(hwnd, kTopmostTimer, 500, nullptr);
+        SetTimer(hwnd, kTopmostTimer, 250, nullptr);
+        g_hook_hwnd.store(hwnd, std::memory_order_release);
+        HWINEVENTHOOK fg_hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+            on_win_event, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        HWINEVENTHOOK ds_hook = SetWinEventHook(
+            EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, nullptr,
+            on_win_event, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         {
             std::lock_guard<std::mutex> lock(hwnd_mutex_);
             hwnd_ = hwnd;
@@ -195,6 +217,9 @@ bool PrivacyScreen::set_enabled(bool enabled) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        g_hook_hwnd.store(nullptr, std::memory_order_release);
+        if (fg_hook) UnhookWinEvent(fg_hook);
+        if (ds_hook) UnhookWinEvent(ds_hook);
         {
             std::lock_guard<std::mutex> lock(hwnd_mutex_);
             hwnd_ = nullptr;

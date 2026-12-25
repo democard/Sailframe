@@ -55,6 +55,16 @@ public class PayloadsTest {
         assertEquals(4_294_967_295L, settings.getLong("request_id"));
         assertFalse(settings.getBoolean("accepted"));
         assertFalse(settings.has("capture_fps"));
+        assertFalse(settings.has("ordered"));
+    }
+
+    @Test public void orderedFlagIsOnlyIncludedWhenNegotiated() throws JSONException {
+        JSONObject settings = frame(11, Payloads.video(2, 120, VideoPreference.DEFAULT,
+                0xffff_ffffL, 90, true)).getJSONObject("video_settings");
+        assertTrue(settings.getBoolean("ordered"));
+        assertEquals(120, settings.getInt("frame_rate"));
+        assertEquals(90, settings.getInt("capture_fps"));
+        assertEquals(4_294_967_295L, settings.getLong("request_id"));
     }
 
     @Test public void everyAdaptationPreferenceIsSentWithoutChangingQualityOrRate() throws JSONException {

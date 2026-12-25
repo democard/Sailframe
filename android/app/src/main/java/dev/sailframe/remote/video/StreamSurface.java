@@ -32,7 +32,7 @@ public final class StreamSurface extends SurfaceView implements AutoCloseable {
 
     private final Output output;
     private final Object vsyncLock = new Object();
-    private boolean surfaceReady;
+    private boolean surfaceReady, verificationPending;
     private int reportedHz;
     private HandlerThread vsyncThread;
     private Handler vsyncHandler;
@@ -55,45 +55,34 @@ public final class StreamSurface extends SurfaceView implements AutoCloseable {
             Display panel = getDisplay();
             if (surfaceReady && panel != null && panel.getDisplayId() == displayId) {
                 syncDirectRate();
-                if (requestedRefresh > 120.5f && panel.getRefreshRate() < requestedRefresh - 5f) {
-                    removeCallbacks(verifyRefresh);
-                    post(verifyRefresh);
-                }
+                if (RefreshMode.needsFallback(requestedRefresh, panel.getRefreshRate())) verifyLater();
             }
         }
     };
-    private final Runnable verifyRefresh = new Runnable() {
-        @Override public void run() {
-            if (closed || !surfaceReady) return;
-            Display panel = getDisplay();
-            if (panel == null) return;
-            syncDirectRate();
-            if (requestedRefresh <= 120.5f) return;
-            float actual = panel.getRefreshRate();
-            if (actual >= requestedRefresh - 5f) return;
-            Display.Mode active = panel.getMode();
-            float ceiling = requestedRefresh - 1f;
-            boolean hasBetterFallback = false;
-            for (Display.Mode candidate : panel.getSupportedModes()) {
-                if (candidate.getPhysicalWidth() == active.getPhysicalWidth()
-                        && candidate.getPhysicalHeight() == active.getPhysicalHeight()
-                        && candidate.getRefreshRate() <= ceiling
-                        && candidate.getRefreshRate() >= actual - 1f) {
-                    hasBetterFallback = true;
-                    break;
-                }
-            }
-            if (hasBetterFallback) vote(ceiling);
-        }
+    private final Runnable verifyRefresh = () -> {
+        verificationPending = false;
+        if (closed || !surfaceReady) return;
+        syncDirectRate();
+        vote(true);
     };
+
+    private void verifyLater() {
+        // A mode change can report intermediate refresh rates. Keep one
+        // settling interval even when several display notifications arrive.
+        if (!verificationPending) verificationPending = postDelayed(verifyRefresh, 600);
+    }
+
+    private void cancelVerification() {
+        if (verificationPending) removeCallbacks(verifyRefresh);
+        verificationPending = false;
+    }
 
     private final SurfaceHolder.Callback lifecycle = new SurfaceHolder.Callback() {
         @Override public void surfaceCreated(SurfaceHolder holder) {
             if (closed) return;
             surfaceReady = true;
             registerDisplayListener();
-            vote();
-            syncDirectRate();
+            vote(false);
             output.surface(holder.getSurface(), () -> {});
         }
 
@@ -110,16 +99,13 @@ public final class StreamSurface extends SurfaceView implements AutoCloseable {
         getHolder().addCallback(lifecycle);
     }
 
-    /** Limit presentations locally, independently of the encoder's available stream presets. */
+    /** Vote for display cadence. The direct path does not throttle decoded frames here. */
     public void rate(int fps) {
         if (closed) return;
         int limit = Math.max(1, Math.min(144, fps));
         if (preferredFps == limit) return;
         preferredFps = limit;
-        if (surfaceReady) {
-            vote();
-            syncDirectRate();
-        }
+        if (surfaceReady) vote(false);
     }
 
     /** Record stream dimensions while letting MediaCodec own native overlay buffer geometry. */
@@ -143,7 +129,7 @@ public final class StreamSurface extends SurfaceView implements AutoCloseable {
     }
 
     private void retire() {
-        removeCallbacks(verifyRefresh);
+        cancelVerification();
         unregisterDisplayListener();
         stopVsync(true);
         if (reportedHz != 0) {
@@ -223,13 +209,11 @@ public final class StreamSurface extends SurfaceView implements AutoCloseable {
         displayManager = null;
     }
 
-    private void vote() {
-        vote(Float.POSITIVE_INFINITY);
-    }
-
-    private void vote(float maxRate) {
-        removeCallbacks(verifyRefresh);
+    private void vote(boolean fallback) {
+        cancelVerification();
         Display panel = getDisplay();
+        float actual = panel == null ? 0 : panel.getRefreshRate();
+        if (fallback && !RefreshMode.needsFallback(requestedRefresh, actual)) return;
         float best = 0;
         int bestModeId = 0;
         if (panel != null) {
@@ -241,7 +225,8 @@ public final class StreamSurface extends SurfaceView implements AutoCloseable {
             for (Display.Mode candidate : modes) {
                 if (active.getPhysicalHeight() != candidate.getPhysicalHeight()
                         || active.getPhysicalWidth() != candidate.getPhysicalWidth()
-                        || candidate.getRefreshRate() > maxRate) continue;
+                        || (fallback && !RefreshMode.improvesRefresh(
+                                requestedRefresh, actual, candidate.getRefreshRate()))) continue;
                 rates[n] = candidate.getRefreshRate();
                 ids[n++] = candidate.getModeId();
             }
@@ -253,6 +238,7 @@ public final class StreamSurface extends SurfaceView implements AutoCloseable {
                 }
             }
         }
+        if (fallback && best <= 0) return;
         Surface window = getHolder().getSurface();
         int compat = best > 0 ? Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
                 : Surface.FRAME_RATE_COMPATIBILITY_DEFAULT;
@@ -264,7 +250,7 @@ public final class StreamSurface extends SurfaceView implements AutoCloseable {
         // Some tablet compositors consider only the activity's hint, not its child layer.
         setWindowRate(best, bestModeId);
         if (surfaceReady) syncDirectRate();
-        if (best > 120.5f && Float.isInfinite(maxRate)) postDelayed(verifyRefresh, 600);
+        if (!fallback && requestedRefresh > 120.5f) verifyLater();
     }
 
     private void setWindowRate(float hz, int modeId) {

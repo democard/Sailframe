@@ -13,7 +13,6 @@
 #include <vector>
 
 namespace sailframe {
-
 namespace detail {
 inline std::string trim_ascii(std::string_view value) {
     std::size_t start = 0;
@@ -93,23 +92,17 @@ public:
                         if (!valid_server_host(host) || port < 1 || port > 65535) continue;
                         if (!pin.empty() && !valid_sha256_base64_pin(pin)) continue;
                         if (find_custom(id)) continue;
-                        auto name = detail::trim_wide(detail::utf8_to_wide(utf8_name));
-                        custom_.push_back(make_server_profile(id, std::move(name), host, port, pin, false));
+                        custom_.push_back(make_server_profile(
+                            id, detail::trim_wide(detail::utf8_to_wide(utf8_name)),
+                            host, port, pin, false));
                     }
                 }
             } catch (...) {}
-        } else {
-            try {
-                std::ifstream legacy(directory / L"server-profile.txt", std::ios::binary);
-                std::string legacy_id;
-                if (legacy >> legacy_id) selected_id_ = legacy_id;
-            } catch (...) {}
         }
 
-        if (!selected_id_.empty() && !find(selected_id_)) selected_id_.clear();
-        if (selected_id_.empty()) {
+        if (selected_id_.empty() || !find(selected_id_)) {
             const auto profiles = all();
-            if (!profiles.empty()) selected_id_ = profiles.front().id;
+            selected_id_ = profiles.empty() ? std::string{} : profiles.front().id;
         }
     }
 
@@ -229,5 +222,4 @@ private:
     std::vector<ServerProfile> custom_;
     std::string selected_id_;
 };
-
 } // namespace sailframe

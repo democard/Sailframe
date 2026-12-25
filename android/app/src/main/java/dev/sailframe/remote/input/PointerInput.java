@@ -5,7 +5,6 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 
 /** Touch and hardware pointers share the video rectangle, never their gesture state. */
 final class PointerInput {
@@ -19,8 +18,8 @@ final class PointerInput {
     private final NativeTouch touch;
     private final HuaweiWheel vendorWheel;
     private boolean supportsTouch;
-    private int held, motionHeld, width, height, slop;
-    private float x = .5f, y = .5f, startX, startY, wheelX, wheelY;
+    private int held, motionHeld, width, height;
+    private float x = .5f, y = .5f, startX, startY, wheelX, wheelY, slop;
     private boolean padPending, keyRight, mouseLocated;
 
     PointerInput(Controls.Sink sink) {
@@ -59,9 +58,50 @@ final class PointerInput {
             if (!supportsTouch) return event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN);
             return touch.handle(view, event, canceledPointer);
         }
-        width = view.getWidth();
-        height = view.getHeight();
-        return mouse(view, event, action);
+        return mouseEvent(view.getWidth(), view.getHeight(), dragSlop(view), action,
+                event.getX(), event.getY(), event.getButtonState(), event.getActionButton(),
+                event.isFromSource(InputDevice.SOURCE_TOUCHPAD),
+                event.getAxisValue(MotionEvent.AXIS_HSCROLL),
+                event.getAxisValue(MotionEvent.AXIS_VSCROLL));
+    }
+
+    boolean handleCaptured(int viewW, int viewH, float dragSlopPx, MotionEvent event) {
+        int action = event.getActionMasked();
+        boolean canceledPointer = Build.VERSION.SDK_INT >= 33
+                && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
+        if (action == MotionEvent.ACTION_CANCEL || viewW <= 0 || viewH <= 0 || canceledPointer) {
+            releaseMouse();
+            return true;
+        }
+        boolean relative = event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
+        float px;
+        float py;
+        if (relative) {
+            boolean keepPosition = action == MotionEvent.ACTION_SCROLL
+                    || (action == MotionEvent.ACTION_BUTTON_RELEASE && event.getX() == 0f && event.getY() == 0f);
+            px = keepPosition ? x * viewW : clamp(x * viewW + event.getX(), 0f, viewW);
+            py = keepPosition ? y * viewH : clamp(y * viewH + event.getY(), 0f, viewH);
+        } else {
+            px = clamp(event.getX(), 0f, viewW);
+            py = clamp(event.getY(), 0f, viewH);
+        }
+        return mouseEvent(viewW, viewH, dragSlopPx, action, px, py,
+                event.getButtonState(), event.getActionButton(),
+                event.isFromSource(InputDevice.SOURCE_TOUCHPAD),
+                event.getAxisValue(MotionEvent.AXIS_HSCROLL),
+                event.getAxisValue(MotionEvent.AXIS_VSCROLL));
+    }
+
+    float pointerX() {
+        return x;
+    }
+
+    float pointerY() {
+        return y;
+    }
+
+    boolean hasMouseLocation() {
+        return mouseLocated;
     }
 
     void reset() {
@@ -105,75 +145,99 @@ final class PointerInput {
         return true;
     }
 
-    private boolean mouse(View view, MotionEvent e, int action) {
+    boolean mouseEvent(int viewW, int viewH, float dragSlopPx, int action,
+            float px, float py, int buttonState, int actionButton,
+            boolean touchpadSource, float hScroll, float vScroll) {
+        if (viewW <= 0 || viewH <= 0) {
+            releaseMouse();
+            return true;
+        }
+        width = viewW;
+        height = viewH;
         switch (action) {
             // ViewGroup synthesizes ENTER for the first MOVE at the same coordinates.
-            case MotionEvent.ACTION_HOVER_ENTER -> place(e.getX(), e.getY());
-            case MotionEvent.ACTION_HOVER_MOVE -> move(e);
+            case MotionEvent.ACTION_HOVER_ENTER -> place(px, py);
+            case MotionEvent.ACTION_HOVER_MOVE -> {
+                padPending = false;
+                int reported = buttonState & BUTTONS;
+                if (reported != 0) mouseButtons(reported);
+                else if (motionHeld != 0) mouseButtons(0);
+                place(px, py);
+                sink.pointer(x, y, MOVE, 0);
+            }
             case MotionEvent.ACTION_DOWN, MotionEvent.ACTION_BUTTON_PRESS -> {
-                place(e.getX(), e.getY());
-                int reported = e.getButtonState() & BUTTONS;
-                if (action == MotionEvent.ACTION_BUTTON_PRESS) reported |= e.getActionButton() & BUTTONS;
-                // A touchpad's buttonless DOWN may precede an explicit right click.
-                padPending = action == MotionEvent.ACTION_DOWN && held == 0 && reported == 0
-                        && isTouchpad(e);
-                if (padPending) {
-                    slop = ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
-                    startX = e.getX();
-                    startY = e.getY();
+                place(px, py);
+                int reported = buttonState & BUTTONS;
+                if (action == MotionEvent.ACTION_BUTTON_PRESS) {
+                    padPending = false;
+                    reported |= actionButton & BUTTONS;
+                } else if (reported != 0) {
+                    padPending = false;
+                }
+                // A buttonless DOWN may precede an explicit right click or a left-button drag.
+                if (action == MotionEvent.ACTION_DOWN && held == 0 && reported == 0) {
+                    padPending = true;
+                    slop = Math.max(1f, dragSlopPx);
+                    startX = px;
+                    startY = py;
                 }
                 mouseButtons(motionHeld | reported);
             }
             case MotionEvent.ACTION_MOVE -> {
-                if (padPending) {
-                    if (distance(e) <= slop) return true;
+                int reported = buttonState & BUTTONS;
+                if (reported != 0) {
+                    padPending = false;
+                    mouseButtons(reported);
+                } else if (padPending) {
+                    if (Math.hypot(px - startX, py - startY) <= slop) return true;
                     padPending = false;
                     mouseButtons(LEFT);
                 }
-                move(e);
+                place(px, py);
+                sink.pointer(x, y, MOVE, 0);
+            }
+            case MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                int reported = buttonState & BUTTONS;
+                if (reported != 0) {
+                    padPending = false;
+                    mouseButtons(reported);
+                }
             }
             case MotionEvent.ACTION_BUTTON_RELEASE -> {
                 padPending = false;
-                place(e.getX(), e.getY());
-                int released = e.getActionButton();
-                mouseButtons(motionHeld & (released == 0 ? e.getButtonState() : ~released));
+                place(px, py);
+                int released = actionButton;
+                mouseButtons(motionHeld & (released == 0 ? buttonState : ~released));
             }
             case MotionEvent.ACTION_UP -> {
-                place(e.getX(), e.getY());
+                place(px, py);
                 if (padPending) mouseButtons(LEFT);
                 padPending = false;
                 mouseButtons(0);
             }
             case MotionEvent.ACTION_SCROLL -> {
                 padPending = false;
-                if (!e.isFromSource(InputDevice.SOURCE_TOUCHPAD)) place(e.getX(), e.getY());
-                wheel(e.getAxisValue(MotionEvent.AXIS_HSCROLL), e.getAxisValue(MotionEvent.AXIS_VSCROLL));
+                if (!touchpadSource) place(px, py);
+                wheel(hScroll, vScroll);
             }
             default -> { return false; }
         }
         return true;
     }
 
-    private static boolean isTouchpad(MotionEvent e) {
-        if (e.isFromSource(InputDevice.SOURCE_TOUCHPAD)
-                || e.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) return true;
-        InputDevice device = e.getDevice();
-        return device != null && device.supportsSource(InputDevice.SOURCE_TOUCHPAD);
+    static float dragSlop(View view) {
+        float density = view.getResources().getDisplayMetrics().density;
+        return Math.max(4f, Float.isFinite(density) && density > 0f ? 4f * density : 4f);
     }
 
-    private double distance(MotionEvent e) {
-        return Math.hypot(e.getX() - startX, e.getY() - startY);
+    private static float clamp(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
     }
 
     private void place(float px, float py) {
         mouseLocated = true;
         x = Math.max(0f, Math.min(1f, px / width));
         y = Math.max(0f, Math.min(1f, py / height));
-    }
-
-    private void move(MotionEvent e) {
-        place(e.getX(), e.getY());
-        sink.pointer(x, y, MOVE, 0);
     }
 
     // Some mice report the same right press as both a motion and a BTN_RIGHT key.

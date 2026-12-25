@@ -80,7 +80,7 @@ class TrustDialog {
         if (state > 0) {
             SolidBrush fill(theme::accent);
             g.FillPath(&fill, &p);
-            Pen check(0xff0c212e, 2.0f);
+            Pen check(theme::night, 2.0f);
             check.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
             check.SetLineJoin(LineJoinRound);
             if (state == 1) {
@@ -90,9 +90,9 @@ class TrustDialog {
                 g.DrawLine(&check, x + 4.8f, y + 9.f, x + 13.2f, y + 9.f);
             }
         } else {
-            SolidBrush fill(0x38061520);
+            SolidBrush fill(0x661a1a3e);
             g.FillPath(&fill, &p);
-            Pen rim(0x5ae2eef4, 1.2f);
+            Pen rim(0x5ac38d94, 1.2f);
             g.DrawPath(&rim, &p);
         }
     }
@@ -118,8 +118,8 @@ class TrustDialog {
             theme::label(g, L"清除可信设备", 24.f, 18.f, 128.f, 32.f, 19.f, theme::white, true,
                          StringAlignmentNear, L"Microsoft YaHei UI", false);
             if (!server_.empty()) {
-                theme::box(g, 152.f, 23.f, 50.f, 22.f, 11.f, 0x38061520);
-                theme::box(g, 152.f, 23.f, 50.f, 22.f, 11.f, 0x38e2eef4, 1.0f);
+                theme::box(g, 152.f, 23.f, 50.f, 22.f, 11.f, 0x721a1a3e);
+                theme::box(g, 152.f, 23.f, 50.f, 22.f, 11.f, 0x48d4a574, 1.0f);
                 theme::label(g, server_, 152.f, 23.f, 50.f, 22.f, 11.5f, theme::muted, true,
                              StringAlignmentCenter, L"Microsoft YaHei UI", false);
             }
@@ -146,7 +146,7 @@ class TrustDialog {
                 theme::label(g, L"已选 " + std::to_wstring(picked) + L" / " + std::to_wstring(total),
                              220.f, 68.f, float(dlg_w - 244), 26.f, 12.f, theme::muted, false,
                              StringAlignmentFar, L"Microsoft YaHei UI", false);
-                Pen div(0x24e2eef4, 1.0f);
+                Pen div(0x38cfc4dc, 1.0f);
                 g.DrawLine(&div, 24.f, 102.f, float(dlg_w - 24), 102.f);
 
                 auto st = g.Save();
@@ -159,13 +159,13 @@ class TrustDialog {
                     const bool chk = checked_[i];
                     const bool hov = hit_kind_ == hit_row && hit_index_ == i;
                     const bool prs = press_kind_ == hit_row && press_index_ == i;
-                    const ARGB fill = prs ? 0x26ffffff : chk ? 0x1effffff : hov ? 0x14ffffff : 0x34061520;
-                    theme::box(g, float(list_x), ry, rw, float(row_h), 12.f, fill);
-                    theme::box(g, float(list_x), ry, rw, float(row_h), 12.f,
-                               chk ? 0x78f5c982 : (hov ? 0x3ce2eef4 : 0x22e2eef4), 1.0f);
+                    const ARGB fill = prs ? 0x38c38d94 : chk ? 0x24c38d94 : hov ? 0x1ac38d94 : 0x781a1a3e;
+                    theme::box(g, float(list_x), ry, rw, float(row_h), 14.f, fill);
+                    theme::box(g, float(list_x), ry, rw, float(row_h), 14.f,
+                               chk ? 0x90d4a574 : (hov ? 0x60d4a574 : 0x3dc38d94), 1.0f);
                     draw_checkbox(g, float(list_x + 14), ry + 17.f, chk ? 1 : 0);
                     theme::label(g, items_[i].title, float(list_x + 44), ry + 7.f, float(list_w - 64), 20.f,
-                                 13.5f, theme::white, true, StringAlignmentNear, L"Microsoft YaHei UI", false);
+                                 13.5f, theme::paper, true, StringAlignmentNear, L"Microsoft YaHei UI", false);
                     theme::label(g, items_[i].detail, float(list_x + 44), ry + 27.f, float(list_w - 64), 18.f,
                                  11.5f, theme::muted, false, StringAlignmentNear, L"Microsoft YaHei UI", false);
                 }
@@ -175,7 +175,7 @@ class TrustDialog {
                     const float total_h = float(total * row_stride - row_gap);
                     const float thumb_h = std::max(28.f, float(list_h) * float(list_h) / total_h);
                     const float thumb_y = float(list_y) + (float(list_h) - thumb_h) * (float(scroll_y_) / float(ms));
-                    theme::box(g, float(list_x + list_w - 4), thumb_y, 3.5f, thumb_h, 1.7f, 0x55bed2dc);
+                    theme::box(g, float(list_x + list_w - 4), thumb_y, 3.5f, thumb_h, 1.7f, 0x55d4a574);
                 }
             } else {
                 theme::label(g, L"当前服务器没有可信设备", 24.f, 156.f, float(dlg_w - 48), 30.f,
@@ -188,40 +188,42 @@ class TrustDialog {
                              StringAlignmentNear, L"Microsoft YaHei UI", false);
             }
 
-            Pen foot_div(0x22e2eef4, 1.0f);
+            Pen foot_div(0x38cfc4dc, 1.0f);
             g.DrawLine(&foot_div, 24.f, float(dlg_h - 76), float(dlg_w - 24), float(dlg_h - 76));
 
             if (items_.empty()) {
                 const bool hov = hit_kind_ == hit_cancel;
                 const bool prs = press_kind_ == hit_cancel;
-                theme::box(g, float(dlg_w - 134), float(dlg_h - 62), 110.f, 40.f, 11.f,
-                           prs ? 0x36ffffff : hov ? 0x24ffffff : 0x16ffffff);
-                theme::box(g, float(dlg_w - 134), float(dlg_h - 62), 110.f, 40.f, 11.f, 0x4ae2eef4, 1.0f);
+                theme::box(g, float(dlg_w - 134), float(dlg_h - 62), 110.f, 40.f, 20.f,
+                           prs ? 0x38c38d94 : hov ? 0x28c38d94 : 0x1e645879);
+                theme::box(g, float(dlg_w - 134), float(dlg_h - 62), 110.f, 40.f, 20.f, 0x55d4a574, 1.0f);
                 theme::label(g, L"关闭", float(dlg_w - 134), float(dlg_h - 62), 110.f, 40.f,
-                             14.f, theme::white, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
+                             14.f, theme::paper, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
             } else {
                 {
                     const bool hov = hit_kind_ == hit_cancel;
                     const bool prs = press_kind_ == hit_cancel;
-                    theme::box(g, 24.f, float(dlg_h - 62), 112.f, 40.f, 11.f,
-                               prs ? 0x36ffffff : hov ? 0x24ffffff : 0x16ffffff);
-                    theme::box(g, 24.f, float(dlg_h - 62), 112.f, 40.f, 11.f, 0x4ae2eef4, 1.0f);
+                    theme::box(g, 24.f, float(dlg_h - 62), 112.f, 40.f, 20.f,
+                               prs ? 0x38c38d94 : hov ? 0x28c38d94 : 0x1e645879);
+                    theme::box(g, 24.f, float(dlg_h - 62), 112.f, 40.f, 20.f, 0x55d4a574, 1.0f);
                     theme::label(g, L"取消", 24.f, float(dlg_h - 62), 112.f, 40.f,
-                                 14.f, theme::white, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
+                                 14.f, theme::paper, true, StringAlignmentCenter, L"Microsoft YaHei UI", false);
                 }
                 {
                     const bool enabled = picked > 0;
                     const bool hov = enabled && hit_kind_ == hit_delete;
                     const bool prs = enabled && press_kind_ == hit_delete;
-                    const ARGB fill = !enabled ? 0x2c603838 : prs ? theme::danger_press : hov ? 0xb4a84a3c : 0x90914837;
-                    theme::box(g, float(dlg_w - 178), float(dlg_h - 62), 154.f, 40.f, 11.f, fill);
-                    theme::box(g, float(dlg_w - 178), float(dlg_h - 62), 154.f, 40.f, 11.f,
-                               enabled ? theme::danger_rim : 0x30ffdbc4, 1.0f);
+                    const ARGB fill = !enabled ? 0x2c603848
+                                    : prs ? theme::danger_press
+                                    : hov ? theme::danger_hover : theme::danger_fill;
+                    theme::box(g, float(dlg_w - 178), float(dlg_h - 62), 154.f, 40.f, 20.f, fill);
+                    theme::box(g, float(dlg_w - 178), float(dlg_h - 62), 154.f, 40.f, 20.f,
+                               enabled ? theme::danger_rim : 0x38c38d94, 1.0f);
                     std::wstring del_label = picked > 0
                             ? L"清除所选 (" + std::to_wstring(picked) + L")"
                             : L"清除所选";
                     theme::label(g, del_label, float(dlg_w - 178), float(dlg_h - 62), 154.f, 40.f,
-                                 14.f, enabled ? theme::white : 0x68ffffff, true,
+                                 14.f, enabled ? 0xfff4ced5 : 0x68f4ced5, true,
                                  StringAlignmentCenter, L"Microsoft YaHei UI", false);
                 }
             }

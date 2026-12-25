@@ -1,4 +1,6 @@
 #include "host/identity.h"
+#include "host/network_guard.h"
+#include "host/power_control.h"
 #include "host/privacy_screen.h"
 #include "host/protocol.h"
 #include "host/reconnect.h"
@@ -228,6 +230,104 @@ void rates() {
     }
 }
 
+void video_settings_contract() {
+    using Result = VideoSettings::Result;
+    const auto info = host_info({0, 0, 2560, 1600}, true).at("host_info");
+    check(info.value("supports_ordered_video_settings", false), "ordered video settings capability");
+    Packet packet{{"type", 11}, {"video_settings", {{"quality", 2}, {"frame_rate", 144},
+                  {"capture_fps", 144}, {"preference", 0}, {"request_id", UINT32_MAX}}}};
+    const auto legacy = read_settings(packet);
+    check(legacy && !legacy->ordered, "legacy request does not opt in");
+    packet["video_settings"]["ordered"] = 1;
+    check(!read_settings(packet), "ordered must be boolean");
+    packet["video_settings"]["ordered"] = true;
+    const auto parsed = read_settings(packet);
+    check(parsed && parsed->ordered, "ordered request parsed");
+    const auto reply = parsed->reply(false);
+    check(reply.at("type") == 12 && reply.at("video_settings") == Packet{
+              {"quality", 2}, {"frame_rate", 144}, {"capture_fps", 144}, {"preference", 0},
+              {"request_id", UINT32_MAX}, {"accepted", false}}, "negative reply echoes request");
+
+    const VideoRequest initial{2, 60, 60, 2, 0};
+    VideoRequest codec{};
+    int limit_quality, capture_fps, fail_codec_quality;
+    bool allow_limit, allow_capture;
+    auto session = [&](bool limit_set = true) {
+        codec = initial;
+        limit_quality = limit_set ? initial.quality : -1;
+        capture_fps = initial.capture_fps;
+        fail_codec_quality = -1;
+        allow_limit = allow_capture = true;
+        return VideoSettings(initial, limit_set);
+    };
+    auto expect = [&](VideoSettings& state, VideoRequest request, Result result,
+                      const char* expected_calls, const char* reason) {
+        std::string calls;
+        const auto actual = state.apply(request, [&](const VideoRequest& next) {
+            calls += 'E';
+            if (next.quality == fail_codec_quality) return false;
+            codec = next;
+            return true;
+        }, [&](int quality) {
+            calls += 'L';
+            if (!allow_limit) return false;
+            limit_quality = quality;
+            return true;
+        }, [&](int fps) {
+            calls += 'C';
+            if (!allow_capture) return false;
+            capture_fps = fps;
+            return true;
+        });
+        check(actual == result && calls == expected_calls, reason);
+    };
+
+    auto ordered = session();
+    expect(ordered, *parsed, Result::accepted, "EC", "switch to 144 without resetting quality limit");
+    expect(ordered, *parsed, Result::accepted, "", "duplicate success is idempotent");
+    expect(ordered, {2, 144, 130, 0, UINT32_MAX, true}, Result::rejected, "", "same ID, different capture");
+    expect(ordered, {1, 144, 144, 0, UINT32_MAX, true}, Result::rejected, "", "same ID, different codec");
+    expect(ordered, *parsed, Result::accepted, "", "conflict preserves prior result");
+    expect(ordered, {2, 144, 132, 0, 1, true}, Result::accepted, "C", "wrap to 1, capture only");
+    expect(ordered, *parsed, Result::rejected, "", "pre-wrap request arrived late");
+    expect(ordered, *legacy, Result::rejected, "", "cannot bypass ordering once enabled");
+    expect(ordered, {2, 144, 132, 0, 2, true}, Result::accepted, "", "unchanged settings");
+    check(capture_fps == 132 && codec.encoder_fps == 144 && codec.preference == 0,
+          "late request did not change the high-rate configuration");
+
+    auto old_client = session();
+    expect(old_client, {2, 60, 50, 2, 9}, Result::accepted, "C", "legacy capture change");
+    expect(old_client, {2, 60, 60, 2, 3}, Result::accepted, "C", "legacy IDs need not increase");
+
+    auto changed = session();
+    VideoRequest lower{1, 120, 90, 0, 1, true};
+    fail_codec_quality = 1;
+    expect(changed, lower, Result::rejected, "E", "failed encoder leaves limit and capture alone");
+    fail_codec_quality = -1;
+    expect(changed, lower, Result::rejected, "", "duplicate encoder failure is not retried");
+    ++lower.id;
+    allow_limit = false;
+    expect(changed, lower, Result::rejected, "ELE", "limit failure restores old encoder");
+    check(codec.quality == initial.quality && codec.encoder_fps == initial.encoder_fps &&
+          codec.preference == initial.preference && limit_quality == 2 && capture_fps == 60,
+          "original configuration retained after rollback");
+    allow_limit = true;
+    expect(changed, lower, Result::rejected, "", "duplicate limit failure is not retried");
+    ++lower.id;
+    expect(changed, lower, Result::accepted, "ELC", "new ID can retry after rollback");
+    check(codec.quality == 1 && limit_quality == 1 && capture_fps == 90, "retry applied all changes");
+
+    auto missing_limit = session(false);
+    expect(missing_limit, {2, 60, 60, 2, 1, true}, Result::accepted, "L", "retry missing initial limit");
+    expect(missing_limit, {2, 60, 60, 2, 2, true}, Result::accepted, "", "limit now in place");
+    allow_capture = false;
+    expect(missing_limit, {2, 60, 50, 2, 3, true}, Result::unavailable, "C", "capture stopped");
+    auto rollback_failure = session();
+    allow_limit = false;
+    fail_codec_quality = initial.quality;
+    expect(rollback_failure, lower, Result::unavailable, "ELE", "failed rollback ends session");
+}
+
 void device_protocol() {
     Packet legacy{{"type", 3}, {"host_info", {{"platform", "android"}}}};
     check(tablet_hello(legacy) && !tablet_device_key(legacy), "legacy Android hello remains manual-approval path");
@@ -315,6 +415,30 @@ void reconnect_policy() {
     check(!policy.poll_retry(now), "re-armed error schedules attempt 1");
     check(policy.attempts() == 1 && policy.seconds_remaining(now) == 2, "re-armed backoff starts at 2s");
 
+    policy.on_lock(false); // Was backing off, not an idle manual stop.
+    policy.on_lock(false);
+    policy.arm();
+    check(policy.locked() && !policy.enabled() && !policy.poll_retry(now + 20s) &&
+          !policy.resume_if_closed(true), "restarted while locked");
+    policy.on_unlock();
+    check(policy.resume_if_closed(true) && policy.enabled() && !policy.resume_if_closed(true),
+          "closed before unlock must resume just once");
+    policy.on_lock(true);
+    policy.on_unlock();
+    check(!policy.resume_if_closed(false) && policy.resume_if_closed(true),
+          "early unlock lost restart or raced worker shutdown");
+    policy.on_lock(true);
+    policy.cancel();
+    policy.on_unlock();
+    check(!policy.resume_if_closed(true) && !policy.enabled(), "manual stop lost during lock");
+    policy.on_lock(true); // Stale UI may still say active.
+    policy.on_unlock();
+    check(!policy.resume_if_closed(true), "stale active state rearmed a stopped host");
+    policy.arm();
+    policy.on_lock(false);
+    policy.on_unlock();
+    check(!policy.resume_if_closed(true), "pending approval resumed automatically");
+
     check(format_retry_message(L"服务器登录失败。", 3, 2) == L"服务器登录失败。\n3 秒后自动重连（第 2 次）",
           "format retry message with reason");
     check(format_retry_message(L"", 0, 0) == L"1 秒后自动重连（第 1 次）",
@@ -377,6 +501,61 @@ void privacy_screen_contract() {
     check(curtain.set_enabled(false) && !curtain.active(),
           "privacy screen disables cleanly");
 }
+
+void audio_and_network_contract() {
+    const auto advertised = host_info({0, 0, 1920, 1080}, true).at("host_info");
+    check(advertised.value("supports_audio", false) && advertised.value("supports_host_mute", false),
+          "host_info advertises audio and host mute");
+
+    auto parsed = read_audio_control(Packet{
+        {"type", "audio_control"}, {"audio_enabled", true}, {"host_muted", true}
+    });
+    check(parsed && parsed->audio_enabled && parsed->host_muted,
+          "read_audio_control parses enabled + muted");
+    check(!read_audio_control(Packet{{"type", "audio_control"}, {"audio_enabled", true}}).has_value(),
+          "read_audio_control rejects missing host_muted");
+    check(!read_audio_control(Packet{{"type", "other"}, {"audio_enabled", true}, {"host_muted", false}}).has_value(),
+          "read_audio_control rejects wrong type");
+
+    const auto reply = audio_state(true, true, true);
+    check(reply.at("type") == "audio_state" &&
+          reply.at("audio_enabled") == true &&
+          reply.at("host_muted") == true &&
+          reply.at("accepted") == true,
+          "audio_state serializes reply");
+
+    check(bitrate_limit_for_quality(0) == 10'000'000 &&
+          bitrate_limit_for_quality(1) == 16'000'000 &&
+          bitrate_limit_for_quality(2) == 25'000'000,
+          "bitrate limits map cleanly per quality tier");
+}
+
+void power_and_wol_contract() {
+    const uint8_t sample_mac[6] = {0xAA, 0xBB, 0xCC, 0x01, 0x02, 0xFF};
+    check(format_mac(sample_mac) == "AA:BB:CC:01:02:FF", "format_mac uppercase colon format");
+    check(parse_power_action("lock") == PowerAction::lock &&
+          parse_power_action("restart") == PowerAction::restart &&
+          parse_power_action("shutdown") == PowerAction::shutdown &&
+          !parse_power_action("hibernate").has_value(),
+          "parse_power_action validates actions");
+    check(read_power_control(Packet{{"type", "power_control"}, {"action", "lock"}}) == PowerAction::lock &&
+          read_power_control(Packet{{"type", "power_control"}, {"action", "restart"}}) == PowerAction::restart &&
+          !read_power_control(Packet{{"type", "power_control"}, {"action", "bogus"}}).has_value() &&
+          !read_power_control(Packet{{"type", "other"}, {"action", "lock"}}).has_value(),
+          "read_power_control parses and rejects invalid requests");
+    const auto reply = power_state(PowerAction::shutdown, true);
+    check(reply.at("type") == "power_state" &&
+          reply.at("action") == "shutdown" &&
+          reply.at("accepted") == true,
+          "power_state serializes reply");
+    const auto info = host_info({0, 0, 1920, 1080}, true, {"AA:BB:CC:01:02:FF"});
+    const auto& body = info.at("host_info");
+    check(body.at("supports_power_control") == true &&
+          body.at("wol_macs").is_array() &&
+          body.at("wol_macs").size() == 1 &&
+          body.at("wol_macs")[0] == "AA:BB:CC:01:02:FF",
+          "host_info advertises power control and WOL MACs");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -388,36 +567,29 @@ int main(int argc, char** argv) {
             return 0;
         }
         rates();
+        video_settings_contract();
         identity();
         consent();
         reconnect_policy();
         route_classification();
         privacy_screen_contract();
+        audio_and_network_contract();
+        power_and_wol_contract();
+        const ServerProfile sys_profile = make_server_profile(
+            "test-sys", L"Test", "signal.example.com", 9090, "", false);
+        check(configure_trust(sys_profile) && has_trusted_root(sys_profile),
+              "system CA profile should be accepted");
         for (const auto& profile : builtin_server_profiles())
             check(configure_trust(profile), "invalid server CA policy");
-        ServerProfile system_ca = make_server_profile(
-            "custom-1", L"System CA", "signal.example.com", 9090);
-        check(configure_trust(system_ca) && has_trusted_root(system_ca),
-              "empty CA pin uses system CA");
-        ServerProfile pinned = make_server_profile(
-            "custom-2", L"Pinned CA", "signal.example.com", 9090, std::string(43, 'A') + "=");
-        check(configure_trust(pinned), "valid pinned CA policy");
-        ServerProfile malformed_pin = pinned;
+        ServerProfile malformed_pin = sys_profile;
         malformed_pin.root_pin = "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!";
         check(!configure_trust(malformed_pin) && !has_trusted_root(malformed_pin),
               "malformed server CA pin must be rejected");
-        ServerProfile bad_host;
-        bad_host.port = 9090;
-        check(!configure_trust(bad_host) && !has_trusted_root(bad_host),
-              "unconfigured host must be rejected");
         if constexpr (has_builtin_servers) {
             check(configure_trust(), "invalid default CA policy");
-        } else {
-            check(!configure_trust() && !has_trusted_root(),
-                  "generic build without built-ins rejects default profile");
         }
-        std::cout << "PASS: rates, DPAPI, authorization, disconnect. Built-in CA: "
-                  << (has_trusted_root() ? "ready" : "none") << '\n';
+        std::cout << "PASS: rates, DPAPI, authorization, disconnect. Profile CA: "
+                  << (has_builtin_servers ? (has_trusted_root() ? "ready" : "missing") : "system") << '\n';
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

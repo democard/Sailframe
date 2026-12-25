@@ -3,6 +3,10 @@ package dev.sailframe.remote;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.os.SystemClock;
 import android.util.SparseArray;
 import android.view.InputDevice;
@@ -24,7 +28,7 @@ final class DesktopView extends FrameLayout {
     private final ImageView remote;
     private final Map<String, Sprite> images = new LinkedHashMap<>() {
         @Override protected boolean removeEldestEntry(Map.Entry<String, Sprite> eldest) {
-            return size() > 64;
+            return size() > 32;
         }
     };
     private CursorState.Mode mode = CursorState.Mode.REMOTE;
@@ -34,9 +38,17 @@ final class DesktopView extends FrameLayout {
     private float x = Float.NaN, y = Float.NaN;
     private float edgeX, edgeY;
     private boolean inLetterbox;
+    private boolean primaryDragActive;
+    private boolean captureAllowed;
+    private boolean pointerCaptured;
+    private boolean showingFallback;
+    private Bitmap fallbackBitmap;
     private long lastMouse = -1;
+    private long suppressMouseUntilMs;
     private final SparseArray<PointerIcon> systemIcons = new SparseArray<>();
-    private final Runnable missingImage = () -> select(null);
+    private final Runnable missingImage = () -> {
+        if (!primaryDragActive) select(null);
+    };
 
     DesktopView(Ui ui, View video, Controls controls) {
         super(ui.context);
@@ -48,19 +60,124 @@ final class DesktopView extends FrameLayout {
         remote.setPivotY(0);
         remote.setVisibility(INVISIBLE);
         addView(remote, 1, 1);
+        setFocusable(true);
+        setFocusableInTouchMode(true);
         setMotionEventSplittingEnabled(false);
         setOnTouchListener((v, event) -> {
+            if (mouse(event)) {
+                if (getParent() instanceof android.view.ViewGroup parent &&
+                        localOverlayAt(parent, event.getX() + getX(), event.getY() + getY()))
+                    return false;
+                if (SystemClock.uptimeMillis() < suppressMouseUntilMs) return true;
+            }
             observePointer(event);
+            mayCapture(event, false);
             return controls.onTouch(v, event);
         });
     }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        if (mouse(event) && getParent() instanceof android.view.ViewGroup parent &&
-                localOverlayAt(parent, event.getX() + getX(), event.getY() + getY()))
-            return super.dispatchGenericMotionEvent(event);
+        if (mouse(event)) {
+            if (getParent() instanceof android.view.ViewGroup parent &&
+                    localOverlayAt(parent, event.getX() + getX(), event.getY() + getY()))
+                return super.dispatchGenericMotionEvent(event);
+            int action = event.getActionMasked();
+            if (SystemClock.uptimeMillis() < suppressMouseUntilMs &&
+                    (action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE))
+                return true;
+        }
         observePointer(event);
+        mayCapture(event, true);
         return controls.onGenericMotion(this, event) || super.dispatchGenericMotionEvent(event);
+    }
+
+    @Override public boolean onCapturedPointerEvent(MotionEvent event) {
+        if (!captureAllowed || !hasWindowFocus() || !isShown()
+                || getWidth() <= 0 || getHeight() <= 0) {
+            return false;
+        }
+        if (!hasLetterbox()) {
+            releaseCapture();
+            return false;
+        }
+        observeCaptured(event);
+        boolean handled = controls.onCapturedPointer(this, event);
+        updateCursor();
+        return handled || super.onCapturedPointerEvent(event);
+    }
+
+    @Override public void onPointerCaptureChange(boolean hasCapture) {
+        super.onPointerCaptureChange(hasCapture);
+        pointerCaptured = hasCapture;
+        if (hasCapture) {
+            inLetterbox = false;
+        } else {
+            primaryDragActive = false;
+        }
+        updateCursor();
+    }
+
+    void suppressMouseBriefly() {
+        suppressMouseUntilMs = SystemClock.uptimeMillis() + 180;
+        primaryDragActive = false;
+    }
+
+    void setCaptureAllowed(boolean allowed) {
+        captureAllowed = allowed;
+        if (!allowed) releaseCapture();
+    }
+
+    void releaseCapture() {
+        pointerCaptured = false;
+        if (hasPointerCapture()) releasePointerCapture();
+        updateCursor();
+    }
+
+    boolean hasLetterbox() {
+        if (!(getParent() instanceof View parent) || getWidth() <= 0 || getHeight() <= 0) return false;
+        return getWidth() + 1 < parent.getWidth() || getHeight() + 1 < parent.getHeight();
+    }
+
+    private void mayCapture(MotionEvent event, boolean checkOverlay) {
+        if (!captureAllowed || pointerCaptured || hasPointerCapture()
+                || !hasWindowFocus() || !isShown() || !hasLetterbox() || !isPureMouse(event)) {
+            return;
+        }
+        if (checkOverlay && getParent() instanceof android.view.ViewGroup parent
+                && localOverlayAt(parent, event.getX() + getX(), event.getY() + getY())) {
+            return;
+        }
+        if (!isFocused()) requestFocus();
+        requestPointerCapture();
+    }
+
+    private static boolean isPureMouse(MotionEvent event) {
+        if (event.isFromSource(InputDevice.SOURCE_TOUCHPAD)
+                || event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) {
+            return false;
+        }
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return false;
+        InputDevice device = event.getDevice();
+        return device == null || !device.supportsSource(InputDevice.SOURCE_TOUCHPAD);
+    }
+
+    private void observeCaptured(MotionEvent event) {
+        long now = SystemClock.uptimeMillis();
+        updatePrimaryDrag(event);
+        mouseDevice = event.getDeviceId();
+        lastMouse = now;
+        inLetterbox = false;
+    }
+
+    private void updatePrimaryDrag(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_BUTTON_PRESS) {
+            primaryDragActive = event.isButtonPressed(MotionEvent.BUTTON_PRIMARY);
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            primaryDragActive = false;
+        } else if (action == MotionEvent.ACTION_BUTTON_RELEASE) {
+            primaryDragActive = (event.getButtonState() & MotionEvent.BUTTON_PRIMARY) != 0;
+        }
     }
 
     /** Bind the surrounding fit margins, not the floating controls placed above them. */
@@ -86,11 +203,35 @@ final class DesktopView extends FrameLayout {
                 // ENTER only seeds PointerInput's position; send the edge to Windows now.
                 local.setAction(MotionEvent.ACTION_HOVER_MOVE);
                 observePointer(local);
+                mayCapture(local, false);
                 return controls.onGenericMotion(this, local);
             } finally {
                 local.recycle();
             }
         });
+        surrounding.setOnTouchListener((v, event) -> forwardLetterbox(surrounding, event, true));
+        surrounding.setOnGenericMotionListener(
+                (v, event) -> forwardLetterbox(surrounding, event, false));
+    }
+
+    private boolean forwardLetterbox(View surrounding, MotionEvent event, boolean touch) {
+        // Only edge hover maps to the remote desktop. Margin clicks, wheel and touch
+        // stay local; a drag that began inside the video is still delivered to this view.
+        int action = event.getActionMasked();
+        if (touch || !hasWindowFocus() || !isShown() || !mouse(event)
+                || (action != MotionEvent.ACTION_HOVER_ENTER
+                && action != MotionEvent.ACTION_HOVER_MOVE)
+                || getWidth() <= 0 || getHeight() <= 0) return false;
+        if (localOverlayAt(surrounding, event.getX(), event.getY())) return false;
+        MotionEvent local = MotionEvent.obtain(event);
+        try {
+            local.offsetLocation(-getX(), -getY());
+            observePointer(local);
+            mayCapture(local, false);
+            return controls.onGenericMotion(this, local);
+        } finally {
+            local.recycle();
+        }
     }
 
     private boolean localOverlayAt(View surrounding, float x, float y) {
@@ -121,6 +262,7 @@ final class DesktopView extends FrameLayout {
     private void observePointer(MotionEvent event) {
         if (!mouse(event)) return;
         long now = SystemClock.uptimeMillis();
+        updatePrimaryDrag(event);
         boolean resume = mouseDevice != event.getDeviceId()
                 || (mode == CursorState.Mode.WHILE_POINTING && now - lastMouse >= 1500);
         mouseDevice = event.getDeviceId();
@@ -143,7 +285,8 @@ final class DesktopView extends FrameLayout {
         mouseDevice = NO_DEVICE;
         lastMouse = -1;
         inLetterbox = false;
-        updateCursor();
+        primaryDragActive = false;
+        releaseCapture();
     }
 
     void desktopWidth(int pixels) {
@@ -186,6 +329,7 @@ final class DesktopView extends FrameLayout {
         removeCallbacks(missingImage);
         sprite = next;
         if (next != null) {
+            showingFallback = false;
             Bitmap bitmap = next.image.bitmap;
             remote.setImageBitmap(bitmap);
             LayoutParams p = (LayoutParams) remote.getLayoutParams();
@@ -194,22 +338,36 @@ final class DesktopView extends FrameLayout {
                 p.height = bitmap.getHeight();
                 remote.setLayoutParams(p);
             }
-        } else remote.setImageDrawable(null);
+        } else if (!pointerCaptured) {
+            showingFallback = false;
+            remote.setImageDrawable(null);
+        }
         updateCursor();
     }
 
     @Override protected void onDetachedFromWindow() {
         removeCallbacks(missingImage);
+        releaseCapture();
+        images.clear();
+        sprite = null;
+        showingFallback = false;
+        remote.setImageDrawable(null);
+        if (fallbackBitmap != null) {
+            fallbackBitmap.recycle();
+            fallbackBitmap = null;
+        }
         super.onDetachedFromWindow();
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        if (pointerCaptured && !hasLetterbox()) releaseCapture();
         updateCursor();
     }
 
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        updateCursor();
+        if (!focus) releaseCapture();
+        else updateCursor();
     }
 
     @Override public PointerIcon onResolvePointerIcon(MotionEvent event, int index) {
@@ -217,34 +375,110 @@ final class DesktopView extends FrameLayout {
     }
 
     private void updateCursor() {
-        boolean mouse = mouseDevice != NO_DEVICE;
+        boolean captured = pointerCaptured || hasPointerCapture();
+        pointerCaptured = captured;
+        boolean mouse = mouseDevice != NO_DEVICE || captured;
         boolean visible = switch (mode) {
             case REMOTE -> true;
             case NO_HOST_MOUSE -> mouse;
-            case WHILE_POINTING -> mouse && SystemClock.uptimeMillis() - lastMouse < 1500;
+            case WHILE_POINTING -> mouse && (captured || SystemClock.uptimeMillis() - lastMouse < 1500);
             default -> false;
         };
         boolean drawable = sprite != null && getWidth() > 0;
-        float scale = drawable ? scale(sprite.image) : 1;
-        boolean positionLayer = drawable && (inLetterbox || (!mouse && Float.isFinite(x)));
+        boolean software = getWidth() > 0 && (captured
+                || (drawable && (inLetterbox || (!mouse && Float.isFinite(x)))));
         PointerIcon icon;
         if (!hasWindowFocus()) icon = system(PointerIcon.TYPE_ARROW);
-        else if (!visible || positionLayer || inLetterbox) icon = system(PointerIcon.TYPE_NULL);
-        else if (mouse && drawable) icon = sprite.hardware(scale);
+        else if (!visible || software || inLetterbox) icon = system(PointerIcon.TYPE_NULL);
+        else if (mouse && drawable) icon = sprite.hardware(scale(sprite.image));
         else icon = system(fallbackIcon(shape));
         if (getPointerIcon() != icon) setPointerIcon(icon);
 
-        // A host-operated cursor or a mouse held at the letterbox edge needs a position layer.
-        // FrameLayout clips the bitmap to the same bounds as the video, including its hotspot.
-        if (!positionLayer || !hasWindowFocus() || !visible) {
+        // Pointer capture, a host-operated cursor, or a mouse held at the letterbox edge
+        // uses the software image layer clipped strictly to the video rectangle.
+        if (!software || !hasWindowFocus() || !visible) {
+            if (remote.getVisibility() != INVISIBLE) remote.setVisibility(INVISIBLE);
+            return;
+        }
+        float scale;
+        float hotX;
+        float hotY;
+        if (drawable) {
+            if (showingFallback) {
+                showingFallback = false;
+                remote.setImageBitmap(sprite.image.bitmap);
+                LayoutParams p = (LayoutParams) remote.getLayoutParams();
+                int bw = sprite.image.bitmap.getWidth();
+                int bh = sprite.image.bitmap.getHeight();
+                if (p.width != bw || p.height != bh) {
+                    p.width = bw;
+                    p.height = bh;
+                    remote.setLayoutParams(p);
+                }
+            }
+            scale = scale(sprite.image);
+            hotX = sprite.image.hotX * scale;
+            hotY = sprite.image.hotY * scale;
+        } else {
+            Bitmap arrow = fallbackArrow();
+            if (!showingFallback) {
+                showingFallback = true;
+                remote.setImageBitmap(arrow);
+                LayoutParams p = (LayoutParams) remote.getLayoutParams();
+                if (p.width != arrow.getWidth() || p.height != arrow.getHeight()) {
+                    p.width = arrow.getWidth();
+                    p.height = arrow.getHeight();
+                    remote.setLayoutParams(p);
+                }
+            }
+            scale = 1f;
+            hotX = 1f;
+            hotY = 1f;
+        }
+        float cx = captured && controls.hasPointerLocation()
+                ? controls.pointerX()
+                : (captured ? (Float.isFinite(x) ? x : 0.5f) : (inLetterbox ? edgeX : x));
+        float cy = captured && controls.hasPointerLocation()
+                ? controls.pointerY()
+                : (captured ? (Float.isFinite(y) ? y : 0.5f) : (inLetterbox ? edgeY : y));
+        if (!Float.isFinite(cx) || !Float.isFinite(cy)) {
             if (remote.getVisibility() != INVISIBLE) remote.setVisibility(INVISIBLE);
             return;
         }
         remote.setScaleX(scale);
         remote.setScaleY(scale);
-        remote.setTranslationX((inLetterbox ? edgeX : x) * (getWidth() - 1) - sprite.image.hotX * scale);
-        remote.setTranslationY((inLetterbox ? edgeY : y) * (getHeight() - 1) - sprite.image.hotY * scale);
+        remote.setTranslationX(cx * (getWidth() - 1) - hotX);
+        remote.setTranslationY(cy * (getHeight() - 1) - hotY);
         if (remote.getVisibility() != VISIBLE) remote.setVisibility(VISIBLE);
+    }
+
+    private Bitmap fallbackArrow() {
+        if (fallbackBitmap != null) return fallbackBitmap;
+        float d = Math.max(1f, getResources().getDisplayMetrics().density);
+        int size = Math.max(18, Math.round(22f * d));
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        Path arrow = new Path();
+        arrow.moveTo(1f, 1f);
+        arrow.lineTo(1f, size * 0.82f);
+        arrow.lineTo(size * 0.28f, size * 0.62f);
+        arrow.lineTo(size * 0.48f, size * 0.94f);
+        arrow.lineTo(size * 0.60f, size * 0.87f);
+        arrow.lineTo(size * 0.40f, size * 0.55f);
+        arrow.lineTo(size * 0.72f, size * 0.52f);
+        arrow.close();
+        Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(Color.WHITE);
+        Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(Math.max(1.5f, 1.4f * d));
+        stroke.setStrokeJoin(Paint.Join.ROUND);
+        stroke.setColor(Color.BLACK);
+        canvas.drawPath(arrow, fill);
+        canvas.drawPath(arrow, stroke);
+        fallbackBitmap = bmp;
+        return bmp;
     }
 
     private PointerIcon system(int type) {

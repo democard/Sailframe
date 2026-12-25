@@ -24,15 +24,21 @@ public:
         return lag * fps_ / hz_;
     }
 
-    // First slot strictly after the last callback completed. O(1) even after sleep.
+    // Apply the same grace window to the most recent deadline, even when
+    // several are past. Earlier slots expire; only one sample can be due now.
     Tick advance(Tick done) {
-        // Invert floor((phase + steps * hz) / fps) >= elapsed + 1.
         const Tick elapsed = done - due_;
-        const Tick skipped = ((elapsed + 1) * fps_ - 1 - phase_) / hz_;
-        const Tick span = (1 + skipped) * hz_ + phase_;
-        due_ += span / fps_;
-        phase_ = span % fps_;
-        return skipped;
+        // Largest n for which floor((phase + n * hz) / fps) <= elapsed.
+        const Tick passed = ((elapsed + 1) * fps_ - 1 - phase_) / hz_;
+        const Tick span = passed * hz_ + phase_;
+        if (passed && elapsed - span / fps_ <= hz_ / (2 * fps_)) {
+            due_ = done;
+            phase_ = span % fps_;
+            return passed - 1;
+        }
+        due_ += (span + hz_) / fps_;
+        phase_ = (span + hz_) % fps_;
+        return passed;
     }
 
 private:

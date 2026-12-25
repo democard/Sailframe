@@ -38,6 +38,11 @@ UINT Device::send(INPUT* events, UINT count) {
     return SendInput(count, events, sizeof(INPUT));
 }
 
+void Device::move_cursor(int x, int y) {
+    if (!ordinary_desktop()) return;
+    SetCursorPos(x, y);
+}
+
 bool Device::supports_touch() const {
     return create && inject && destroy && ordinary_desktop();
 }

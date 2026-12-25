@@ -53,7 +53,7 @@ std::optional<DeviceProof> read_device_proof(const Packet& packet) {
     return result;
 }
 
-Packet host_info(RECT bounds, bool touch) {
+Packet host_info(RECT bounds, bool touch, const std::vector<std::string>& wol_macs) {
     Packet screen{{"name", display_stream}, {"left", bounds.left}, {"top", bounds.top},
                   {"right", bounds.right}, {"bottom", bounds.bottom}};
     Packet info{{"host_name", "Sailframe"}, {"platform", "windows"},
@@ -61,7 +61,11 @@ Packet host_info(RECT bounds, bool touch) {
                 {"supports_native_touch", touch}, {"supports_text_input", true},
                 {"supports_cursor_image", true}, {"supports_video_settings", true},
                 {"supports_high_frame_rate", true}, {"supports_capture_fps", true},
-                {"supports_device_trust", true}, {"supports_privacy_screen", true}};
+                {"supports_ordered_video_settings", true},
+                {"supports_device_trust", true}, {"supports_privacy_screen", true},
+                {"supports_audio", true}, {"supports_host_mute", true},
+                {"supports_file_transfer", true}, {"supports_power_control", true},
+                {"wol_macs", wol_macs}};
     return {{"type", 3}, {"host_info", std::move(info)}};
 }
 
@@ -80,13 +84,71 @@ std::optional<VideoRequest> read_settings(const Packet& packet) {
     if (quality < 0 || quality > 2 || preference < 0 || preference > 2 ||
         id < 1 || cap < 1 || cap > rate ||
         (rate != 30 && rate != 60 && rate != 120 && rate != 144)) return {};
-    return VideoRequest{int(quality), int(rate), int(cap), int(preference), uint32_t(id)};
+    const auto ordered = it->find("ordered");
+    if (ordered != it->end() && !ordered->is_boolean()) return {};
+    return VideoRequest{int(quality), int(rate), int(cap), int(preference), uint32_t(id),
+                        ordered != it->end() && ordered->get<bool>()};
+}
+
+VideoSettings::Result VideoSettings::apply(const VideoRequest& request,
+        const std::function<bool(const VideoRequest&)>& configure,
+        const std::function<bool(int)>& limit, const std::function<bool(int)>& capture) {
+    const auto same_codec = [&](const VideoRequest& previous) {
+        return previous.quality == request.quality && previous.encoder_fps == request.encoder_fps &&
+               previous.preference == request.preference;
+    };
+    if (last_) {
+        if (!request.ordered) return Result::rejected;
+        const uint32_t distance = request.id - last_->id;
+        if (distance == 0)
+            return same_codec(*last_) && request.capture_fps == last_->capture_fps
+                   ? last_result_ : Result::rejected;
+        if (distance >= 0x80000000u) return Result::rejected;
+    }
+    if (request.ordered) last_ = request;
+    last_result_ = Result::rejected;
+    const bool change_codec = !same_codec(current_);
+    if (change_codec && !configure(request)) return last_result_;
+    if (!limit_set_ || request.quality != current_.quality) {
+        if (!limit(request.quality)) {
+            // The old limit is still in effect. Restore the encoder before
+            // rejecting; never acknowledge a partially applied configuration.
+            if (change_codec && !configure(current_)) last_result_ = Result::unavailable;
+            return last_result_;
+        }
+        limit_set_ = true;
+    }
+    // A valid rate is rejected by FramePump only after shutdown.
+    if (request.capture_fps != current_.capture_fps && !capture(request.capture_fps))
+        return last_result_ = Result::unavailable;
+    current_ = request;
+    return last_result_ = Result::accepted;
 }
 
 Packet VideoRequest::reply(bool applied) const {
     Packet settings{{"request_id", id}, {"quality", quality}, {"frame_rate", encoder_fps},
                     {"capture_fps", capture_fps}, {"preference", preference}, {"accepted", applied}};
     return {{"type", 12}, {"video_settings", std::move(settings)}};
+}
+
+std::optional<AudioControl> read_audio_control(const Packet& packet) {
+    if (!packet.is_object()) return {};
+    auto type = packet.find("type");
+    auto enabled = packet.find("audio_enabled");
+    auto muted = packet.find("host_muted");
+    if (type == packet.end() || !type->is_string() || *type != "audio_control" ||
+        enabled == packet.end() || !enabled->is_boolean() ||
+        muted == packet.end() || !muted->is_boolean()) {
+        return {};
+    }
+    return AudioControl{enabled->get<bool>(), muted->get<bool>()};
+}
+
+Packet audio_state(bool audio_enabled, bool host_muted, bool accepted) {
+    return {{"type", "audio_state"},
+            {"audio_enabled", audio_enabled},
+            {"host_muted", host_muted},
+            {"accepted", accepted}};
 }
 
 std::optional<bool> read_privacy_screen(const Packet& packet) {
@@ -102,5 +164,22 @@ std::optional<bool> read_privacy_screen(const Packet& packet) {
 
 Packet privacy_screen_state(bool enabled, bool accepted) {
     return {{"type", "privacy_screen_state"}, {"enabled", enabled}, {"accepted", accepted}};
+}
+
+std::optional<PowerAction> read_power_control(const Packet& packet) {
+    if (!packet.is_object()) return {};
+    auto type = packet.find("type");
+    auto action = packet.find("action");
+    if (type == packet.end() || !type->is_string() || *type != "power_control" ||
+        action == packet.end() || !action->is_string()) {
+        return {};
+    }
+    return parse_power_action(action->get<std::string>());
+}
+
+Packet power_state(PowerAction action, bool accepted) {
+    return {{"type", "power_state"},
+            {"action", power_action_name(action)},
+            {"accepted", accepted}};
 }
 } // namespace sailframe

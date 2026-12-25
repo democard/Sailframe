@@ -315,13 +315,23 @@ def prepare_ice_agent(source, output):
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <iterator>
 #include <mutex>
-#include <unordered_map>"""
+#include <unordered_map>
+
+namespace {
+std::atomic<bool> g_ice_bypass_proxy{true};
+}  // namespace
+
+extern "C" void SailframeSetIceBypassProxy(bool enabled) {
+  g_ice_bypass_proxy.store(enabled, std::memory_order_relaxed);
+}"""
     code = replace_once(code, old_include, new_include, "ice_agent.cpp includes")
 
     old_local = """void PreferUnscopedLocalAddresses(NiceAgent* agent) {
@@ -358,7 +368,26 @@ def prepare_ice_agent(source, output):
 struct AndroidIfaceEntry {
   unsigned if_index = 0;
   bool is_virtual = false;
+  bool is_cellular = false;
 };
+
+bool IsCellularInterfaceName(const char* name) {
+  if (!name) return false;
+  for (const char* prefix : {"rmnet", "ccmni", "wwan", "seth_lte", "pdp"}) {
+    if (std::strncmp(name, prefix, std::strlen(prefix)) == 0) return true;
+  }
+  return false;
+}
+
+bool IsPrivateLanV4(const char* ip_str) {
+  if (!ip_str) return false;
+  in_addr addr{};
+  if (inet_pton(AF_INET, ip_str, &addr) != 1) return false;
+  const uint32_t h = ntohl(addr.s_addr);
+  return (h & 0xFF000000u) == 0x0A000000u ||
+         (h & 0xFFF00000u) == 0xAC100000u ||
+         (h & 0xFFFF0000u) == 0xC0A80000u;
+}
 
 bool IsVirtualInterfaceName(const char* name, unsigned flags) {
   if ((flags & IFF_POINTOPOINT) != 0) return true;
@@ -385,7 +414,8 @@ std::unordered_map<std::string, AndroidIfaceEntry> QueryAndroidInterfaces() {
           : static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(it->ifa_addr)->sin6_addr);
       if (!inet_ntop(fam, raw, buf, sizeof(buf))) continue;
       const unsigned idx = it->ifa_name ? if_nametoindex(it->ifa_name) : 0;
-      map[buf] = {idx, IsVirtualInterfaceName(it->ifa_name, it->ifa_flags)};
+      map[buf] = {idx, IsVirtualInterfaceName(it->ifa_name, it->ifa_flags),
+                  IsCellularInterfaceName(it->ifa_name)};
     }
     freeifaddrs(ifas);
   }
@@ -407,7 +437,7 @@ std::unordered_map<std::string, AndroidIfaceEntry> QueryAndroidInterfaces() {
         char buf[INET_ADDRSTRLEN]{};
         const auto* sa = reinterpret_cast<const sockaddr_in*>(&ifr.ifr_addr);
         if (inet_ntop(AF_INET, &sa->sin_addr, buf, sizeof(buf))) {
-          map[buf] = {names[i].if_index, virt};
+          map[buf] = {names[i].if_index, virt, IsCellularInterfaceName(names[i].if_name)};
         }
       }
     }
@@ -424,6 +454,7 @@ void PreferUnscopedLocalAddresses(NiceAgent* agent) {
   std::unordered_map<std::string, int> v6_prefix_counts;
   size_t excluded_count = 0;
 
+  const bool bypass_proxy = g_ice_bypass_proxy.load(std::memory_order_relaxed);
   for (GList* item = interfaces; item; item = item->next) {
     const char* ip_text = static_cast<const char*>(item->data);
     NiceAddress address{};
@@ -432,9 +463,10 @@ void PreferUnscopedLocalAddresses(NiceAgent* agent) {
     const bool is_v6 = nice_address_ip_version(&address) == 6;
     const bool link_local_v6 = is_v6 && nice_address_is_linklocal(&address);
     const bool apipa_v4 = ip.rfind("169.254.", 0) == 0;
-    const bool benchmark_tun_v4 = ip.rfind("198.18.", 0) == 0 || ip.rfind("198.19.", 0) == 0;
+    const bool benchmark_tun_v4 = bypass_proxy &&
+        (ip.rfind("198.18.", 0) == 0 || ip.rfind("198.19.", 0) == 0);
     const auto it = iface_map.find(ip);
-    const bool virtual_nic = it != iface_map.end() && it->second.is_virtual;
+    const bool virtual_nic = bypass_proxy && it != iface_map.end() && it->second.is_virtual;
     if (link_local_v6 || apipa_v4 || benchmark_tun_v4 || virtual_nic) {
       ++excluded_count;
       continue;
@@ -495,6 +527,13 @@ void ArmRelayDeferTimerLocked(const IceAgent* self, RelayDeferState& state, GMai
   state.timer = src;
 }"""
     code = replace_once(code, old_local, new_local, "ice_agent.cpp local_addresses_and_defer")
+    code = replace_once(
+        code,
+        "  nice_thread_ = std::thread([this, host_udp_ports]() {\n",
+        "  nice_thread_ = std::thread([this, host_udp_ports]() {\n"
+        "    setpriority(PRIO_PROCESS, 0, -4);\n",
+        "ice_agent.cpp thread_priority",
+    )
 
     old_create = "  destroyed_.store(false);"
     new_create = """  CancelRelayDefer(this);
@@ -689,28 +728,32 @@ void ArmRelayDeferTimerLocked(const IceAgent* self, RelayDeferState& state, GMai
       }
       // Bind physical-NIC ICE UDP sockets via IP_UNICAST_IF / IPV6_UNICAST_IF so
       // local direct traffic hits Android ip rule 17000 ahead of VPN tun0.
-      if (auto* local_addr = g_socket_get_local_address(socket, nullptr)) {
-        if (G_IS_INET_SOCKET_ADDRESS(local_addr)) {
-          auto* inet = G_INET_SOCKET_ADDRESS(local_addr);
-          auto* ip_obj = g_inet_socket_address_get_address(inet);
-          gchar* ip_str = ip_obj ? g_inet_address_to_string(ip_obj) : nullptr;
-          if (ip_str) {
-            const auto ifaces = QueryAndroidInterfaces();
-            auto found = ifaces.find(ip_str);
-            if (found != ifaces.end() && !found->second.is_virtual &&
-                found->second.if_index > 0) {
-              const int fd = g_socket_get_fd(socket);
-              const uint32_t net_idx = htonl(found->second.if_index);
-              if (family == G_SOCKET_FAMILY_IPV4) {
-                setsockopt(fd, IPPROTO_IP, IP_UNICAST_IF, &net_idx, sizeof(net_idx));
-              } else if (family == G_SOCKET_FAMILY_IPV6) {
-                setsockopt(fd, IPPROTO_IPV6, IPV6_UNICAST_IF, &net_idx, sizeof(net_idx));
+      if (g_ice_bypass_proxy.load(std::memory_order_relaxed)) {
+        if (auto* local_addr = g_socket_get_local_address(socket, nullptr)) {
+          if (G_IS_INET_SOCKET_ADDRESS(local_addr)) {
+            auto* inet = G_INET_SOCKET_ADDRESS(local_addr);
+            auto* ip_obj = g_inet_socket_address_get_address(inet);
+            gchar* ip_str = ip_obj ? g_inet_address_to_string(ip_obj) : nullptr;
+            if (ip_str) {
+              const auto ifaces = QueryAndroidInterfaces();
+              auto found = ifaces.find(ip_str);
+              if (found != ifaces.end() && !found->second.is_virtual &&
+                  found->second.if_index > 0 &&
+                  !(family == G_SOCKET_FAMILY_IPV4 && found->second.is_cellular &&
+                    IsPrivateLanV4(ip_str))) {
+                const int fd = g_socket_get_fd(socket);
+                const uint32_t net_idx = htonl(found->second.if_index);
+                if (family == G_SOCKET_FAMILY_IPV4) {
+                  setsockopt(fd, IPPROTO_IP, IP_UNICAST_IF, &net_idx, sizeof(net_idx));
+                } else if (family == G_SOCKET_FAMILY_IPV6) {
+                  setsockopt(fd, IPPROTO_IPV6, IPV6_UNICAST_IF, &net_idx, sizeof(net_idx));
+                }
               }
+              g_free(ip_str);
             }
-            g_free(ip_str);
           }
+          g_object_unref(local_addr);
         }
-        g_object_unref(local_addr);
       }"""
     code = replace_once(code, old_sock, new_sock, "ice_agent.cpp socket_tuning")
 
@@ -771,6 +814,132 @@ gboolean OnRelayDeferTimerStatic(gpointer data) {
     write_if_changed(output, code)
 
 
+def prepare_rtp_video_receiver(source, output):
+    if source.resolve() == output.resolve():
+        raise SystemExit("Refusing to modify the upstream source")
+    code = source.read_text(encoding="utf-8")
+    code = replace_once(
+        code,
+        '#include "rtp_video_receiver.h"',
+        '#include "rtp_video_receiver.h"\n#include <sys/resource.h>',
+        "rtp_video_receiver.cpp includes",
+    )
+    code = replace_once(
+        code,
+        "void RtpVideoReceiver::RtcpThread() {\n",
+        "void RtpVideoReceiver::RtcpThread() {\n"
+        "  setpriority(PRIO_PROCESS, 0, -4);\n",
+        "rtp_video_receiver.cpp thread_priority",
+    )
+    # Port MiniRTC 0ac9ec9: release complete keyframes past blocked/expired frames.
+    old_kf_block = """      const bool assembling_keyframe =
+          it->second.is_keyframe && !it->second.is_complete;
+      if (assembling_keyframe && has_blocking_nacks) {
+        // A resumed display already has a decoded frame. Its new keyframe
+        // still needs a repair window while fresh fragments are arriving.
+        recovery_age_ms =
+            std::min(recovery_age_ms, now_ms - it->second.last_progress_time);
+      }
+      const bool is_older_than_decoded_frame =
+          last_complete_frame_ts_.has_value() &&
+          !webrtc::AheadOf(it->first, *last_complete_frame_ts_);
+      bool newer_complete_keyframe_available = false;
+      if ((assembling_keyframe || waiting_for_sync ||
+           it->second.recovery_escalated) &&
+          !(it->second.is_complete && it->second.is_keyframe)) {
+        for (auto keyframe_it = std::next(it);
+             keyframe_it != pending_frames_.end(); ++keyframe_it) {
+          if (keyframe_it->second.is_complete &&
+              keyframe_it->second.is_keyframe) {
+            newer_complete_keyframe_available = true;
+            break;
+          }
+        }
+      }
+
+      if (is_older_than_decoded_frame) {
+        dropped_timestamp = it->first;
+        dropped_frame = true;
+        pending_frames_.erase(it);
+      } else if (newer_complete_keyframe_available) {
+        // Present the newer synchronization point without waiting for repair.
+        awaiting_keyframe_ = true;
+        dropped_timestamp = it->first;
+        dropped_frame = true;
+        pending_frames_.erase(it);"""
+    new_kf_block = """      const auto& pending = it->second;
+      const bool delta_expired = !pending.is_keyframe &&
+          frame_age_ms > assembly_limit_ms;
+      const bool assembling_keyframe =
+          pending.is_keyframe && !pending.is_complete;
+      if (assembling_keyframe && has_blocking_nacks) {
+        // A resumed display already has a decoded frame. Its new keyframe
+        // still needs a repair window while fresh fragments are arriving.
+        recovery_age_ms =
+            std::min(recovery_age_ms, now_ms - pending.last_progress_time);
+      }
+      const bool is_older_than_decoded_frame =
+          last_complete_frame_ts_.has_value() &&
+          !webrtc::AheadOf(it->first, *last_complete_frame_ts_);
+      bool newer_complete_keyframe_available = false;
+      // A complete synchronization point supersedes a broken chain even
+      // before the repair warning. Keep playable deltas in decode order.
+      if ((!pending.is_complete || has_blocking_nacks || waiting_for_sync ||
+           pending.recovery_escalated || delta_expired) &&
+          !(pending.is_complete && pending.is_keyframe)) {
+        for (auto keyframe_it = std::next(it);
+             keyframe_it != pending_frames_.end(); ++keyframe_it) {
+          if (keyframe_it->second.is_complete &&
+              keyframe_it->second.is_keyframe) {
+            if (nack_ && keyframe_it->second.last_sequence_number)
+              nack_->ClearUpTo(*keyframe_it->second.last_sequence_number);
+            newer_complete_keyframe_available = true;
+            break;
+          }
+        }
+      }
+
+      if (is_older_than_decoded_frame) {
+        dropped_timestamp = it->first;
+        dropped_frame = true;
+        pending_frames_.erase(it);
+      } else if (newer_complete_keyframe_available) {
+        // Present the newer synchronization point without waiting for repair.
+        awaiting_keyframe_ = true;
+        dropped_timestamp = it->first;
+        dropped_frame = true;
+        MarkFrameDiscardedLocked(dropped_timestamp);
+        pending_frames_.erase(it);"""
+    code = replace_once(code, old_kf_block, new_kf_block, "rtp_video_receiver.cpp release_complete_keyframe")
+    write_if_changed(output, code)
+
+
+def prepare_nack_requester(source, output):
+    if source.resolve() == output.resolve():
+        raise SystemExit("Refusing to modify the upstream source")
+    code = source.read_text(encoding="utf-8")
+    code = replace_once(
+        code,
+        "constexpr int kMaxNackRetries = 100;",
+        "constexpr int kMaxNackRetries = 6;",
+        "nack_requester.cc max_retries",
+    )
+    code = replace_once(
+        code,
+        "  while (it != nack_list_.end()) {\n    if (it->second.send_pending) {",
+        "  while (it != nack_list_.end()) {\n"
+        "    const int64_t max_age_ms =\n"
+        "        std::clamp<int64_t>(rtt_.ms() * 3, 180, 500);\n"
+        "    if (now - it->second.created_at_time > TimeDelta::Millis(max_age_ms)) {\n"
+        "      it = nack_list_.erase(it);\n"
+        "      continue;\n"
+        "    }\n"
+        "    if (it->second.send_pending) {",
+        "nack_requester.cc expire_stale",
+    )
+    write_if_changed(output, code)
+
+
 def prepare(minirtc_source, build_dir):
     prepare_android_media_codec(
         minirtc_source / "src/media/mediacodec/android_media_codec.cpp",
@@ -779,6 +948,14 @@ def prepare(minirtc_source, build_dir):
     prepare_ice_agent(
         minirtc_source / "src/ice/ice_agent.cpp",
         build_dir / "ice_agent.cpp",
+    )
+    prepare_rtp_video_receiver(
+        minirtc_source / "src/transport/channel/rtp_video_receiver.cpp",
+        build_dir / "rtp_video_receiver.cpp",
+    )
+    prepare_nack_requester(
+        minirtc_source / "src/qos/nack_requester.cc",
+        build_dir / "nack_requester.cc",
     )
 
 

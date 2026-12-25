@@ -12,7 +12,7 @@ import android.view.inputmethod.*;
 import android.widget.*;
 import dev.sailframe.remote.engine.Login;
 
-/** Full-bleed Harbor Glass entry ("淡边玻璃"): saved computers open directly without password exposure. */
+/** Full-bleed Moon Tide entry ("月潮 · 泊浪"): saved computers open directly without password exposure. */
 final class Home extends FrameLayout {
     private final MainActivity app;
     private final Ui ui;
@@ -20,6 +20,7 @@ final class Home extends FrameLayout {
     private final EditText deviceId, password;
     private final ImageView eye;
     private final Harbor harbor;
+    private final View lunarCrest;
     private final TextView alert, endpoint, recent, routeAuto, routeDirect, routeRelay;
     private final LinearLayout recentBar, server, routeRow;
     private final FrameLayout center;
@@ -45,11 +46,12 @@ final class Home extends FrameLayout {
         this.app = app;
         ui = app.ui;
         prefs = app.prefs;
-        setBackgroundColor(0xff0a1926);
+        setBackgroundColor(0xff1a1a3e);
         setFocusableInTouchMode(true);
         remember = new CheckBox(app);
         remember.setButtonTintList(android.content.res.ColorStateList.valueOf(SUN_GOLD));
         harbor = new Harbor(app);
+        lunarCrest = MoonPortalDrawable.lunarCrest(app);
         center = new FrameLayout(app);
         server = ui.row();
         routeRow = ui.row();
@@ -85,15 +87,15 @@ final class Home extends FrameLayout {
     private void buildLayout() {
         addView(harbor, MATCH_PARENT, MATCH_PARENT);
 
-        ui.add(brand, ui.mark(R.drawable.sail, 0, 0), 48, 48, 0);
-        TextView word = ui.text("Sailframe", 26, WHITE, true);
+        ui.add(brand, ui.mark(R.drawable.sail, 0, 0), 46, 46, 0);
+        TextView word = ui.text("Sailframe", 26, 0xfffff0d8, false);
+        word.setTypeface(Typeface.create(Typeface.SERIF, Typeface.ITALIC));
         word.setLetterSpacing(-.035f);
-        ui.add(brand, word, WRAP_CONTENT, WRAP_CONTENT, 4);
+        ui.add(brand, word, WRAP_CONTENT, WRAP_CONTENT, 6);
         addView(brand, ui.at(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP | Gravity.LEFT, 0, 0));
 
-        card.setBackground(ui.glassTile(GLASS_TOP, GLASS_BOT, 28, GLASS_RIM));
-        int pad = ui.dp(26);
-        card.setPadding(pad, pad, pad, pad);
+        card.setBackground(new MoonPortalDrawable(ui));
+        card.setPadding(ui.dp(30), ui.dp(24), ui.dp(30), ui.dp(36));
         card.addView(form, MATCH_PARENT, WRAP_CONTENT);
 
         scroll.setVerticalScrollBarEnabled(false);
@@ -105,22 +107,23 @@ final class Home extends FrameLayout {
     }
 
     private void buildHeader() {
+        ui.add(form, lunarCrest, MATCH_PARENT, 58, 0);
         LinearLayout title = ui.row();
-        ui.grow(title, ui.text("连接电脑", 30, INK, true), WRAP_CONTENT);
-        ImageView gear = ui.icon(R.drawable.ic_tune, "连接设置", WHITE, 0x26e6eff7, app::settings);
+        ui.grow(title, ui.text("连接电脑", 28, WHITE, true), WRAP_CONTENT);
+        ImageView gear = ui.icon(R.drawable.ic_tune, "连接设置", WHITE, 0x28645879, app::settings);
         gear.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x28ffffff),
-                ui.tile(0x26e6eff7, 12, 0x40e6eff7), ui.tile(0xffffffff, 12, 0)));
-        ui.add(title, gear, 44, 44, 6);
-        ui.add(form, title, MATCH_PARENT, WRAP_CONTENT, 0);
+                ui.tile(0x28645879, 20, 0x48d4a574), ui.tile(0xffffffff, 20, 0)));
+        ui.add(title, gear, 42, 42, 6);
+        ui.add(form, title, MATCH_PARENT, WRAP_CONTENT, 4);
 
         ui.add(server, ui.mark(R.drawable.ic_server, NOTE, 0), 17, 17, 0);
         ui.grow(server, endpoint, WRAP_CONTENT);
         ((LinearLayout.LayoutParams) endpoint.getLayoutParams()).leftMargin = ui.dp(8);
         ui.add(server, ui.mark(R.drawable.ic_next, MUTED, 0), 14, 14, 6);
-        ui.tapDrawable(server, "服务器设置", ui.tile(0x52091724, 14, 0x2ce6eff7), 14, 0x22ffffff, app::server);
-        server.setPadding(ui.dp(14), 0, ui.dp(14), 0);
-        ui.add(form, server, MATCH_PARENT, 48, 14);
+        ui.tapDrawable(server, "服务器设置", ui.tile(0x3a645879, 24, 0x4dd9cfd2), 24, 0x22ffffff, app::server);
+        server.setPadding(ui.dp(16), 0, ui.dp(14), 0);
+        ui.add(form, server, MATCH_PARENT, 48, 12);
 
         ui.add(routeRow, ui.mark(R.drawable.ic_network, NOTE, 0), 17, 17, 0);
         TextView routeLabel = ui.text("连接方式", 14, NOTE, false);
@@ -128,7 +131,7 @@ final class Home extends FrameLayout {
         ((LinearLayout.LayoutParams) routeLabel.getLayoutParams()).leftMargin = ui.dp(8);
 
         LinearLayout segment = ui.row();
-        segment.setBackground(ui.tile(WASH, 12, 0x32e6eff7));
+        segment.setBackground(ui.tile(WASH, 14, 0x38d9cfd2));
         int pad = ui.dp(3);
         segment.setPadding(pad, pad, pad, pad);
         routeAuto.setGravity(Gravity.CENTER);
@@ -161,7 +164,7 @@ final class Home extends FrameLayout {
         routeAuto.setTextColor(auto ? WHITE : NOTE);
         routeAuto.setTypeface(Typeface.create("sans-serif", auto ? Typeface.BOLD : Typeface.NORMAL));
         ui.tapDrawable(routeAuto, "自动优先直连",
-                ui.tile(auto ? 0x2ef5f8fc : 0, 8, auto ? 0x78e6eff7 : 0), 8,
+                ui.tile(auto ? 0x38c38d94 : 0, 10, auto ? 0x80d4a574 : 0), 10,
                 auto ? 0x28ffffff : 0x20ffffff, () -> selectRoute(RouteMode.AUTO));
 
         boolean direct = mode == RouteMode.DIRECT;
@@ -281,7 +284,7 @@ final class Home extends FrameLayout {
 
     void showConnection() {
         ServerProfile selected = prefs.profile();
-        endpoint.setText(selected.name + "  ·  " + selected.address());
+        endpoint.setText(selected == null ? "未配置服务器  ·  点击设置" : (selected.name + "  ·  " + selected.address()));
         updateRouteMode();
         updateRecent();
         showSaved(deviceId.length() == 9 && !prefs.access(device()).isEmpty());
@@ -369,6 +372,7 @@ final class Home extends FrameLayout {
         int width = MeasureSpec.getSize(w), height = MeasureSpec.getSize(h);
         boolean wide = width >= ui.dp(760) && width > height;
         boolean compact = height - bottom - top < ui.dp(480) && bottom > ui.dp(100);
+        lunarCrest.setVisibility(compact ? GONE : VISIBLE);
         server.setVisibility(compact ? GONE : VISIBLE);
         routeRow.setVisibility(compact ? GONE : VISIBLE);
         brand.setVisibility(compact ? GONE : VISIBLE);

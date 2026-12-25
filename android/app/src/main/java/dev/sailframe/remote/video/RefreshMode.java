@@ -7,6 +7,15 @@ final class RefreshMode {
     // Include the 1000/1001 family (59.94, 119.88, …) and small reporting errors.
     private static final double RELATIVE_TOLERANCE = 0.0015;
 
+    static boolean needsFallback(float requested, float actual) {
+        return requested > 120.5f && actual > 0 && actual < requested - 5f;
+    }
+
+    // Don't trade a live 144 Hz vote for a 60 Hz or 120 Hz mode we're already getting.
+    static boolean improvesRefresh(float requested, float actual, float candidate) {
+        return needsFallback(requested, actual) && candidate > actual + 1f && candidate <= requested - 1f;
+    }
+
     /** Rates must be from modes with the current display dimensions. Zero means no vote. */
     static float choose(int fps, float... rates) {
         if (fps <= 0 || rates == null) return 0;

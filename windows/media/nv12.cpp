@@ -42,7 +42,8 @@ public:
     MiniRtcNativeVideoFrame frame{};
     ComPtr<ID3D11VideoProcessorOutputView> output;
     ComPtr<IDXGIKeyedMutex> key;
-    std::atomic<bool> read_failed{false};
+    enum class ReadState { ok, retry, failed };
+    std::atomic<ReadState> read_state{ReadState::ok};
 
     Surface(ID3D11Device& device, ID3D11VideoDevice& video,
             ID3D11VideoProcessorEnumerator& formats, D3D11_TEXTURE2D_DESC desc) {
@@ -73,7 +74,7 @@ public:
             try {
                 return surface.read(dest);
             } catch (...) {
-                surface.read_failed = true;
+                surface.read_state = ReadState::failed;
                 return -1;
             }
         };
@@ -87,6 +88,13 @@ public:
     }
     bool available() const { return refs_ == 1; }
 
+    // Only the pool owns this slot when it is rewritten. Retained readers
+    // keep the old pixels immutable until their last release.
+    void begin_write() {
+        staged_ = false;
+        read_state = ReadState::ok;
+    }
+
 private:
     // Scaling and software codecs can request a packed copy from a worker.
     int read(uint8_t* dest) {
@@ -96,19 +104,30 @@ private:
         ComPtr<ID3D11DeviceContext> context;
         texture_->GetDevice(&device);
         device->GetImmediateContext(&context);
-        if (key->AcquireSync(0, 100) != S_OK) return -1;
-        context->CopyResource(staging_.Get(), texture_.Get());
-        check(key->ReleaseSync(0), "NV12 read release");
+        if (!staged_) {
+            const auto acquired = key->AcquireSync(0, 100);
+            if (acquired != S_OK) {
+                read_state = Nv12::transient_keyed_mutex_result(acquired)
+                    ? ReadState::retry : ReadState::failed;
+                return -1;
+            }
+            context->CopyResource(staging_.Get(), texture_.Get());
+            check(key->ReleaseSync(0), "NV12 read release");
+        }
         Mapped map(*context.Get(), *staging_.Get());
         const auto* y = static_cast<const uint8_t*>(map.data.pData);
         const auto pitch = map.data.RowPitch;
         const auto w = frame.width, h = frame.height;
-        return libyuv::NV12Copy(y, pitch, y + size_t(pitch) * h, pitch,
-                                dest, w, dest + size_t(w) * h, w, w, h);
+        const int result = libyuv::NV12Copy(y, pitch, y + size_t(pitch) * h, pitch,
+                                             dest, w, dest + size_t(w) * h, w, w, h);
+        staged_ = result == 0;
+        read_state = staged_ ? ReadState::ok : ReadState::failed;
+        return result;
     }
 
     std::atomic<unsigned> refs_{1};
     std::mutex read_mutex_;
+    bool staged_ = false;
     ComPtr<ID3D11Texture2D> texture_, staging_;
 };
 
@@ -132,8 +151,10 @@ struct Nv12::Processor {
     ComPtr<ID3D11VideoContext> video;
     ComPtr<ID3D11VideoProcessor> processor;
     ComPtr<ID3D11Texture2D> source;
+    bool pending = false;
     ComPtr<ID3D11VideoProcessorInputView> input;
     std::array<ComPtr<Surface>, 3> slots;
+    Surface* latest = nullptr; // Owned by slots.
 
     Processor(ID3D11Device& device, ID3D11DeviceContext& context, UINT width, UINT height) {
         ComPtr<ID3D10Multithread> protection;
@@ -184,17 +205,24 @@ struct Nv12::Processor {
 
     Conversion convert(ID3D11DeviceContext& context, ID3D11Texture2D& desktop) {
         const auto started = std::chrono::steady_clock::now();
-        for (auto& slot : slots) if (slot->read_failed)
-            return {Conversion::State::failed, nullptr, E_FAIL, 0};
-        auto* slot = available();
-        if (!slot) return {Conversion::State::busy, nullptr, S_FALSE, 0};
-        const HRESULT acquired = slot->key->AcquireSync(0, 0);
-        if (acquired != S_OK) {
-            if (Nv12::transient_keyed_mutex_result(acquired))
-                return {Conversion::State::busy, nullptr, acquired, 0};
-            return {Conversion::State::failed, nullptr, acquired, 0};
+        for (const auto& candidate : slots)
+            if (candidate->read_state == Surface::ReadState::failed)
+                return {Conversion::State::failed, nullptr, E_FAIL, 0};
+        // The capture surface expires after this call. Keep just the newest
+        // image in our existing BGRA input, even if all NV12 slots are busy.
+        if (source.Get() != &desktop) context.CopyResource(source.Get(), &desktop);
+        Surface* slot = nullptr;
+        for (const auto& candidate : slots) {
+            if (!candidate->available()) continue;
+            const HRESULT acquired = candidate->key->AcquireSync(0, 0);
+            if (Nv12::transient_keyed_mutex_result(acquired)) continue;
+            if (acquired != S_OK) return {Conversion::State::failed, nullptr, acquired, 0};
+            slot = candidate.Get();
+            break;
         }
-        context.CopyResource(source.Get(), &desktop);
+        pending = !slot;
+        if (pending) return {Conversion::State::busy, nullptr, S_FALSE, 0};
+        slot->begin_write();
         D3D11_VIDEO_PROCESSOR_STREAM stream{};
         stream.Enable = TRUE;
         stream.pInputSurface = input.Get();
@@ -206,6 +234,7 @@ struct Nv12::Processor {
                                       static_cast<std::uint64_t>(elapsed)};
         if (FAILED(blt)) return {Conversion::State::failed, nullptr, blt,
                                  static_cast<std::uint64_t>(elapsed)};
+        latest = slot;
         return {Conversion::State::ready, &slot->frame, S_OK, static_cast<std::uint64_t>(elapsed)};
     }
 };
@@ -234,11 +263,22 @@ Nv12::Nv12(ID3D11Device& device, UINT width, UINT height, DXGI_MODE_ROTATION rot
 Nv12::~Nv12() = default;
 
 bool Nv12::available() const {
-    return !gpu_ || gpu_->available();
+    return !gpu_ || gpu_->available() ||
+           (gpu_->latest && gpu_->latest->read_state == Surface::ReadState::failed);
 }
 
 bool Nv12::transient_keyed_mutex_result(HRESULT hr) {
     return hr == static_cast<HRESULT>(WAIT_TIMEOUT) || hr == DXGI_ERROR_WAIT_TIMEOUT;
+}
+
+std::optional<Nv12::Update> Nv12::retry_pending() {
+    if (!gpu_) return std::nullopt;
+    // Recover even if no more presents arrive. A busy key gets another
+    // surface; a hard readback failure uses the same BGRA image on CPU.
+    if (!gpu_->pending && (!gpu_->latest || gpu_->latest->read_state == Surface::ReadState::ok))
+        return std::nullopt;
+    auto source = gpu_->source; // Keep it alive if update switches to CPU.
+    return update(*source.Get());
 }
 
 Nv12::Update Nv12::update(ID3D11Texture2D& desktop) {

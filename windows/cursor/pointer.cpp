@@ -39,11 +39,22 @@ Pointer::Icon Pointer::icon(HCURSOR handle, const Send& send) {
     for (const auto& entry : icons_)
         if (handle == entry.handle) return entry;
 
-    Icon result{handle, shape(handle), std::to_string(next_id_++)};
-    auto message = cursor_image(handle, result.id);
-    if (message.empty()) {
+    Icon result{handle, shape(handle), std::to_string(next_id_++), 0};
+    auto bitmap = cursor_bitmap(handle, result.id);
+    result.content_hash = bitmap.content_hash;
+    if (bitmap.content_hash != 0) {
+        for (const auto& entry : icons_) {
+            if (entry.content_hash == bitmap.content_hash && !entry.id.empty()) {
+                Icon alias{handle, entry.shape, entry.id, entry.content_hash};
+                if (icons_.size() == 32) icons_.pop_front();
+                icons_.push_back(alias);
+                return alias;
+            }
+        }
+    }
+    if (bitmap.payload.empty()) {
         result.id.clear();
-    } else if (!send("cursor_image", message)) {
+    } else if (!send("cursor_image", bitmap.payload)) {
         // Never reference an image the transport rejected. Retry on the next update.
         result.id.clear();
         return result;
@@ -52,6 +63,10 @@ Pointer::Icon Pointer::icon(HCURSOR handle, const Send& send) {
     if (icons_.size() == 32) icons_.pop_front();
     icons_.push_back(result);
     return result;
+}
+
+void Pointer::set_embedded_in_video(bool embedded) {
+    embedded_in_video_ = embedded;
 }
 
 void Pointer::remote_motion() {
@@ -81,15 +96,18 @@ void Pointer::publish(const CURSORINFO& info, const Send& send) {
     }
 
     const POINT p = info.ptScreenPos;
-    const bool position = show && now >= feedback_due_;
+    const bool embedded = show && embedded_in_video_;
+    const bool position = show && !embedded && now >= feedback_due_;
     const bool moved = position && (position_pending_ || p.x != last_point_.x || p.y != last_point_.y);
-    if (!moved && last_cursor_ == cursor && reason == last_reason_ && now - sent_at_ < 500)
+    if (!moved && last_cursor_ == cursor && reason == last_reason_ &&
+        embedded == last_embedded_ && now - sent_at_ < 500)
         return;
 
-    const auto sprite = show ? icon(cursor, send) : Icon{nullptr, 1, {}};
+    const auto sprite = show ? icon(cursor, send) : Icon{nullptr, 1, {}, 0};
+    const int render_mode = !show ? 3 : (embedded ? 2 : 1);
     nlohmann::json state{
-        {"seq", ++sequence_}, {"visible", show}, {"shape", sprite.shape},
-        {"render_mode", show ? 1 : 3}, {"hidden_reason", reason},
+        {"seq", ++sequence_}, {"visible", show && !embedded}, {"shape", sprite.shape},
+        {"render_mode", render_mode}, {"hidden_reason", reason},
         {"position_update", position}, {"position_valid", position}
     };
     if (position) {
@@ -104,6 +122,7 @@ void Pointer::publish(const CURSORINFO& info, const Send& send) {
     sent_at_ = now;
     last_cursor_ = cursor;
     last_reason_ = reason;
+    last_embedded_ = embedded;
     if (position) {
         last_point_ = p;
         position_pending_ = false;

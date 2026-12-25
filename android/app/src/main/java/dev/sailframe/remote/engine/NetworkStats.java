@@ -6,36 +6,43 @@ final class NetworkStats {
     final long videoPackets;
     final float videoLoss;
     final String decoder;
+    final long pendingReplaced, submitFailed;
 
-    private NetworkStats(long videoBps, long videoPackets, float videoLoss, String decoder) {
+    private NetworkStats(long videoBps, long videoPackets, float videoLoss, String decoder,
+                         long pendingReplaced, long submitFailed) {
         this.videoBps = videoBps;
         this.videoPackets = videoPackets;
         this.videoLoss = videoLoss;
         this.decoder = decoder;
+        this.pendingReplaced = pendingReplaced;
+        this.submitFailed = submitFailed;
     }
 
     static NetworkStats parse(String details) {
         String value = details == null ? "" : details;
-        int first = value.indexOf('\t');
-        if (first < 0) return unavailable(value);
-        int second = value.indexOf('\t', first + 1);
-        int third = second < 0 ? -1 : value.indexOf('\t', second + 1);
-        int fourth = third < 0 ? -1 : value.indexOf('\t', third + 1);
-        if (second < 0 || third < 0 || fourth >= 0) return unavailable("");
-
-        String decoder = value.substring(third + 1);
+        // Older engines emit a decoder alone or the original four fields.
+        String[] fields = value.split("\t", -1);
+        if (fields.length == 1) return unavailable(value);
+        if (fields.length != 4 && fields.length != 6) return unavailable("");
+        long replaced = fields.length == 6 ? counter(fields[4]) : -1;
+        long failed = fields.length == 6 ? counter(fields[5]) : -1;
         try {
-            return new NetworkStats(
-                    Long.parseLong(value.substring(0, first)),
-                    Long.parseLong(value.substring(first + 1, second)),
-                    Float.parseFloat(value.substring(second + 1, third)),
-                    decoder);
+            return new NetworkStats(Long.parseLong(fields[0]), Long.parseLong(fields[1]),
+                    Float.parseFloat(fields[2]), fields[3], replaced, failed);
         } catch (NumberFormatException malformedNumbers) {
-            return unavailable(decoder);
+            return new NetworkStats(-1, -1, -1, fields[3], replaced, failed);
+        }
+    }
+
+    private static long counter(String value) {
+        try {
+            return Math.max(-1, Long.parseLong(value));
+        } catch (NumberFormatException malformedCounter) {
+            return -1;
         }
     }
 
     private static NetworkStats unavailable(String decoder) {
-        return new NetworkStats(-1, -1, -1, decoder);
+        return new NetworkStats(-1, -1, -1, decoder, -1, -1);
     }
 }

@@ -6,6 +6,7 @@
 #include <propvarutil.h>
 #include <shlwapi.h>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 namespace sailframe::ui {
@@ -17,10 +18,89 @@ void safe_release(T*& ptr) {
         ptr = nullptr;
     }
 }
+
+// Read-only IStream over mapped PE RT_RCDATA bytes (avoids copying the ~8 MB MP4).
+class ResourceStream final : public IStream {
+public:
+    ResourceStream(const BYTE* data, DWORD size) : data_(data), size_(size) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+        if (!out) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_ISequentialStream || riid == IID_IStream) {
+            *out = static_cast<IStream*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG left = --refs_;
+        if (left == 0) delete this;
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE Read(void* pv, ULONG cb, ULONG* pcbRead) override {
+        if (!pv) return STG_E_INVALIDPOINTER;
+        const ULONG remain = pos_ < size_ ? static_cast<ULONG>(size_ - pos_) : 0;
+        const ULONG take = std::min(cb, remain);
+        if (take > 0) {
+            std::memcpy(pv, data_ + pos_, take);
+            pos_ += take;
+        }
+        if (pcbRead) *pcbRead = take;
+        return take == cb ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Write(const void*, ULONG, ULONG*) override { return STG_E_ACCESSDENIED; }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER* newPos) override {
+        LONGLONG base = 0;
+        if (origin == STREAM_SEEK_SET) base = 0;
+        else if (origin == STREAM_SEEK_CUR) base = static_cast<LONGLONG>(pos_);
+        else if (origin == STREAM_SEEK_END) base = static_cast<LONGLONG>(size_);
+        else return STG_E_INVALIDFUNCTION;
+        const LONGLONG next = base + move.QuadPart;
+        if (next < 0) return STG_E_INVALIDFUNCTION;
+        pos_ = static_cast<ULONGLONG>(next);
+        if (newPos) newPos->QuadPart = pos_;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream*, ULARGE_INTEGER, ULARGE_INTEGER*, ULARGE_INTEGER*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Revert() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG* stat, DWORD) override {
+        if (!stat) return STG_E_INVALIDPOINTER;
+        std::memset(stat, 0, sizeof(*stat));
+        stat->type = STGTY_STREAM;
+        stat->cbSize.QuadPart = size_;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Clone(IStream** out) override {
+        if (!out) return STG_E_INVALIDPOINTER;
+        auto* copy = new (std::nothrow) ResourceStream(data_, size_);
+        if (!copy) return E_OUTOFMEMORY;
+        copy->pos_ = pos_;
+        *out = copy;
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> refs_{1};
+    const BYTE* data_;
+    DWORD size_;
+    ULONGLONG pos_ = 0;
+};
 } // namespace
 
 HarborVideo::~HarborVideo() {
     release();
+}
+
+void HarborVideo::close() {
+    release();
+    pixels_.shrink_to_fit();
 }
 
 void HarborVideo::release() {
@@ -97,7 +177,7 @@ bool HarborVideo::open(HINSTANCE instance) {
     if (FAILED(MFStartup(MF_VERSION))) return false;
     mf_started_ = true;
 
-    mem_stream_ = SHCreateMemStream(data, size);
+    mem_stream_ = new (std::nothrow) ResourceStream(data, size);
     if (!mem_stream_) {
         release();
         return false;

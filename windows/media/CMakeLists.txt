@@ -1,5 +1,5 @@
-add_library(sailframe_media STATIC screen.cpp nv12.cpp)
-target_link_libraries(sailframe_media PUBLIC sailframe_capture sailframe_rtc PRIVATE user32)
+add_library(sailframe_media STATIC screen.cpp nv12.cpp audio_capture.cpp wgc_capture.cpp)
+target_link_libraries(sailframe_media PUBLIC sailframe_capture sailframe_rtc PRIVATE user32 ole32)
 
 if(BUILD_TESTING)
   add_executable(media_test media_test.cpp)

@@ -1,5 +1,8 @@
 #include "session.h"
+#include "file_transfer.h"
 #include "identity.h"
+#include "network_guard.h"
+#include "power_control.h"
 #include "privacy_screen.h"
 #include "protocol.h"
 #include "server.h"
@@ -8,6 +11,7 @@
 #include "diagnostics.h"
 #include "cursor/pointer.h"
 #include "input/desktop_input.h"
+#include "media/audio_capture.h"
 #include "media/screen.h"
 #include <algorithm>
 #include <atomic>
@@ -40,7 +44,8 @@ class Call {
     IdentityStore store_;
     DeviceTrustStore devices_;
     std::string login_, local_, remote_, hello_;
-    bool online_ = false, linked_ = false, encrypted_ = false;
+    bool online_ = false, linked_ = false;
+    std::atomic_bool encrypted_{false}; // Also read by the audio capture callback.
     std::string device_key_;
     bool hello_seen_ = false;
     std::unique_ptr<DeviceChallenge> device_challenge_;
@@ -49,10 +54,17 @@ class Call {
     MiniRtcParams params_{};
     MiniRtcPeerPtr* peer_ = nullptr;
     std::atomic_bool privacy_escaped_{false};
+    std::atomic_bool capture_busy_{false};
+    int latest_rtt_ms_ = -1;
+    std::unique_ptr<WlanScanGuard> wlan_guard_;
+    std::unique_ptr<AwakeGuard> awake_guard_;
     std::unique_ptr<PrivacyScreen> privacy_;
+    std::unique_ptr<media::AudioCapture> audio_;
     std::unique_ptr<Screen> screen_;
+    std::optional<VideoSettings> video_;
     std::unique_ptr<DesktopInput> input_;
     std::unique_ptr<Pointer> pointer_;
+    std::unique_ptr<FileTransfer> files_;
     SessionDiagnostics diagnostics_;
 
 public:
@@ -61,10 +73,16 @@ public:
           store_(app_directory(), profile_.endpoint),
           devices_(app_directory(), profile_.endpoint) {}
     ~Call() {
-        // Restore physical display, stop frames, and release input before tearing down RTC.
+        // Restore physical display, audio state, stop frames, and release input before tearing down RTC.
+        files_.reset();
         privacy_.reset();
+        if (audio_) diagnostics_.audio_capture(audio_->take_stats());
+        audio_.reset();
         input_.reset();
         screen_.reset();
+        awake_guard_.reset();
+        wlan_guard_.reset();
+        diagnostics_.write_second();
         if (peer_) {
             if (!local_.empty() && !remote_.empty())
                 MiniRtcDisconnectPeerConnection(peer_, local_.c_str(), remote_.c_str());
@@ -85,26 +103,29 @@ public:
         if (!connect()) return room_.finish(L"连接引擎初始化失败。", true);
 
         auto refresh = Clock::now();
-        // Drain diagnostics on a tight cadence to align with FramePump's 1 s report.
-        auto diagnostics_due = refresh + 50ms;
         while (!room_.stopped()) {
             auto now = Clock::now();
             if (now >= deadline_) return timeout();
-            if (now >= diagnostics_due) {
-                diagnostics_.write_second();
-                diagnostics_due = now + 50ms;
-            }
             if (privacy_escaped_.exchange(false) && view_.phase == Phase::active && !room_.stopped()) {
                 control(privacy_screen_state(false, true));
             }
             if (input_ && now >= refresh) {
                 input_->refresh();
-                pointer_->poll([this](auto channel, auto bytes) { return send(channel, bytes); });
+                if (screen_) pointer_->set_embedded_in_video(screen_->cursor_embedded());
+                pointer_->poll([this](auto channel, auto bytes) { return send_result(channel, bytes) == 0; });
                 refresh = now + 16ms;
+                if (audio_) diagnostics_.audio_capture(audio_->take_stats());
+                diagnostics_.write_second();
+            }
+            if (files_ && files_->has_active_send()) {
+                files_->set_media_pressure(capture_busy_.load(std::memory_order_relaxed), latest_rtt_ms_);
+                files_->pump_send();
             }
             Event e;
-            auto until = std::min(input_ ? refresh : std::min(deadline_, now + 1h),
-                                  diagnostics_due);
+            auto until = input_ ? refresh : std::min(deadline_, now + 1h);
+            if (files_ && files_->has_active_send()) {
+                until = std::min(until, now + 2ms);
+            }
             if (room_.next(e, until) && !room_.stopped()) {
                 if (Clock::now() >= deadline_) return timeout();
                 handle(e);
@@ -128,6 +149,9 @@ private:
         // Start balanced to preserve native desktop sharpness alongside responsive
         // frame pacing; the controller updates preference from saved settings.
         params_.video_degradation_preference = MiniRtcVideoDegradationPreference::Balanced;
+        params_.disable_receiver_padding_probing = true;
+        params_.direct_start_bitrate_bps = 8'000'000;
+        params_.relay_start_bitrate_bps = 3'000'000;
         room_.bind(params_);
         peer_ = MiniRtcCreatePeerWithVideoCodec(&params_, nullptr, MiniRtcVideoCodec::H265);
         return peer_ && register_streams(peer_) && MiniRtcInit(peer_) == 0;
@@ -139,16 +163,20 @@ private:
         else room_.finish(L"未能确认平板的加密连接，请重试。", true);
     }
 
-    bool send(std::string_view stream, std::string_view data) {
-        if (room_.stopped() || !encrypted_) return false;
+    int send_result(std::string_view stream, std::string_view data) {
+        if (room_.stopped() || !encrypted_) return -1;
         // Stream names are literals from streams.h or Pointer::poll.
         return MiniRtcSendReliableDataFrameToPeer(peer_, data.data(), data.size(), stream.data(),
-                                                  remote_.data(), remote_.size()) == 0;
+                                                  remote_.data(), remote_.size());
     }
 
-    void control(const Packet& packet) {
-        if (!send(control_stream, packet.dump()))
-            room_.finish(L"控制通道不可用，请重新连接。", true);
+    void control(const Packet& packet, bool retryable_video_reply = false) {
+        const int result = send_result(control_stream, packet.dump());
+        // IceTransport can return -2 while the selected path is unavailable.
+        // Only ordered video replies can be recovered by the tablet's retry.
+        // Room still ends the session on disconnect or loss of encryption.
+        if (result == 0 || (retryable_video_reply && result == -2)) return;
+        room_.finish(L"控制通道不可用，请重新连接。", true);
     }
 
     void registration(const Event& e) {
@@ -193,8 +221,10 @@ private:
             }
             if (e.mode == MiniRtcTraversalRelay) view_.route = L"中继";
             view_.rtt = e.rtt;
+            latest_rtt_ms_ = e.rtt_ms;
             diagnostics_.network(e.mode, e.video_bitrate_bps, e.video_rtp_packets,
-                                e.rtt_ms, e.video_encoder);
+                                e.rtt_ms, e.video_encoder, e.direct_tier);
+            diagnostics_.audio_network(e.audio_bitrate_bps, e.audio_rtp_packets);
             if (view_.phase == Phase::active) room_.publish(view_);
             break;
         case Event::packet:
@@ -231,6 +261,12 @@ private:
                     }
                 }
                 activate();
+            }
+            return;
+        case Event::send_files:
+            if (view_.phase == Phase::active && files_) {
+                for (const auto& path : e.files) files_->enqueue_send(path);
+                files_->pump_send();
             }
             return;
         }
@@ -294,6 +330,7 @@ private:
             if (room_.stopped()) return;
             auto timestamp = MiniRtcGetSystemTimeMicros(peer_);
             if (timestamp > 0) frame.captured_timestamp = timestamp;
+            const auto paced = diagnostics_.paced_video();
             const auto started = Clock::now();
             const int result = MiniRtcSendVideoFrameToPeer(peer_, &frame, display_stream,
                                                            remote_.data(), remote_.size());
@@ -305,27 +342,76 @@ private:
         };
         auto failed = [this] { room_.finish(L"无法采集主屏幕。请解锁电脑并检查显示器。", true); };
         auto report = [this](const Screen::CaptureReport& sample) {
+            capture_busy_.store(sample.dxgi_new_fps >= 12.0 || sample.busy_slots > 0,
+                                std::memory_order_relaxed);
             diagnostics_.capture(sample);
         };
         try {
+            wlan_guard_ = std::make_unique<WlanScanGuard>();
+            awake_guard_ = std::make_unique<AwakeGuard>();
+            auto submit_audio = [this](const MiniRtcAudioFrame& frame) {
+                if (room_.stopped() || !encrypted_) return;
+                const int rc = MiniRtcSendAudioFrameToPeer(peer_, &frame, audio_stream,
+                                                           remote_.data(), remote_.size());
+                diagnostics_.audio_send_result(rc);
+            };
+            audio_ = std::make_unique<media::AudioCapture>(submit_audio);
             privacy_ = std::make_unique<PrivacyScreen>([this] { privacy_escaped_.store(true); });
+            files_ = std::make_unique<FileTransfer>(
+                default_downloads_dir(),
+                [this](const char* stream, std::string_view data) {
+                    return send_result(stream, data);
+                },
+                [this](const std::wstring& title, const std::wstring& body) {
+                    ++view_.notice_seq;
+                    view_.notice_title = title;
+                    view_.notice_body = body;
+                    room_.publish(view_);
+                });
             screen_ = std::make_unique<Screen>(view_.fps, submit, failed, report);
             auto bounds = screen_->bounds();
             input_ = std::make_unique<DesktopInput>(bounds);
             pointer_ = std::make_unique<Pointer>(bounds);
+            const bool limit_set = MiniRtcUpdateVideoBitrateLimit(peer_, remote_.data(), remote_.size(),
+                bitrate_limit_for_quality(MiniRtcVideoQualityHigh)) == 0;
+            video_.emplace(VideoRequest{static_cast<int>(params_.video_quality),
+                static_cast<int>(params_.video_frame_rate), view_.fps,
+                static_cast<int>(params_.video_degradation_preference), 0}, limit_set);
             view_.phase = Phase::active;
             room_.publish(view_);
-            control(host_info(bounds, input_->touch_supported()));
+            control(host_info(bounds, input_->touch_supported(), collect_physical_macs()));
+            control(audio_state(audio_->streaming(), audio_->host_muted(), true));
         } catch (...) { failed(); }
     }
 
     void dispatch(const Event& e) {
+        if (e.channel == file_stream) {
+            if (files_ && !room_.stopped()) files_->on_data(e.data);
+            return;
+        }
+        if (e.channel == file_feedback_stream) {
+            if (files_ && !room_.stopped()) files_->on_feedback(e.data);
+            return;
+        }
         auto data = parse(e.data);
         if (!data.is_object() || room_.stopped()) return;
         if (e.channel != control_stream) {
-            if (e.channel == "mouse" && data.contains("type") && data.at("type") == 0)
+            const bool is_mouse = (e.channel == "mouse" || e.channel == mouse_move_stream);
+            if (is_mouse && data.contains("type") && data.at("type") == 0)
                 pointer_->remote_motion();
-            input_->receive(e.channel, data);
+            input_->receive(is_mouse ? "mouse" : e.channel, data);
+            return;
+        }
+        if (auto audio_req = read_audio_control(data)) {
+            if (audio_) {
+                audio_->set_streaming(audio_req->audio_enabled);
+                audio_->set_host_muted(audio_req->host_muted);
+            }
+            MiniRtcSetAudioSendPaused(peer_, remote_.data(), remote_.size(),
+                                      !audio_req->audio_enabled);
+            control(audio_state(audio_ ? audio_->streaming() : audio_req->audio_enabled,
+                                audio_ ? audio_->host_muted() : audio_req->host_muted,
+                                audio_ != nullptr));
             return;
         }
         if (auto requested = read_privacy_screen(data)) {
@@ -333,17 +419,37 @@ private:
             control(privacy_screen_state(privacy_ && privacy_->active(), accepted));
             return;
         }
+        if (auto power = read_power_control(data)) {
+            if (*power == PowerAction::lock) {
+                const bool ok = execute_power_action(*power);
+                control(power_state(*power, ok));
+            } else {
+                control(power_state(*power, true));
+                std::this_thread::sleep_for(150ms);
+                if (!execute_power_action(*power)) {
+                    control(power_state(*power, false));
+                }
+            }
+            return;
+        }
         auto settings = read_settings(data);
-        if (!settings) return;
-        bool applied = MiniRtcUpdateVideoSettings(peer_, remote_.data(), remote_.size(),
-            static_cast<MiniRtcVideoQuality>(settings->quality), settings->encoder_fps,
-            static_cast<MiniRtcVideoDegradationPreference>(settings->preference)) == 0;
-        if (applied) {
-            screen_->set_fps(settings->capture_fps);
+        if (!settings || !video_) return;
+        const auto result = video_->apply(*settings, [this](const VideoRequest& next) {
+            return MiniRtcUpdateVideoSettings(peer_, remote_.data(), remote_.size(),
+                static_cast<MiniRtcVideoQuality>(next.quality), next.encoder_fps,
+                static_cast<MiniRtcVideoDegradationPreference>(next.preference)) == 0;
+        }, [this](int quality) {
+            return MiniRtcUpdateVideoBitrateLimit(peer_, remote_.data(), remote_.size(),
+                                                   bitrate_limit_for_quality(quality)) == 0;
+        }, [this](int fps) { return screen_->set_fps(fps); });
+        if (result == VideoSettings::Result::unavailable)
+            return room_.finish(L"画面设置未能恢复，请重新连接。", true);
+        const bool applied = result == VideoSettings::Result::accepted;
+        if (applied && view_.fps != settings->capture_fps) {
             view_.fps = settings->capture_fps;
             room_.publish(view_);
         }
-        control(settings->reply(applied));
+        control(settings->reply(applied), settings->ordered);
     }
 };
 } // namespace
@@ -360,9 +466,15 @@ void Session::act(Action action) {
     case Action::accept: room_.accept(); break;
     case Action::reject: room_.finish(L"已拒绝本次连接"); break;
     case Action::stop: room_.finish(); break;
+    case Action::session_lock:
+    case Action::session_unlock:
     case Action::start:
         break;
     }
+}
+
+void Session::send_files(std::vector<std::wstring> paths) {
+    room_.queue_send_files(std::move(paths));
 }
 
 void Session::run() {

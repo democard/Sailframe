@@ -4,6 +4,7 @@
 #include <minirtc.h>
 #include <wrl/client.h>
 #include <memory>
+#include <optional>
 #include <system_error>
 #include <vector>
 
@@ -29,6 +30,7 @@ public:
     ~Nv12();
     bool available() const;
     Update update(ID3D11Texture2D&);
+    std::optional<Update> retry_pending();
     Stats stats() const { return stats_; }
     static bool transient_keyed_mutex_result(HRESULT hr);
     const MiniRtcVideoFrame& frame() const { return latest_; }

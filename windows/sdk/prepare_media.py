@@ -294,6 +294,39 @@ def prepare_nvidia_encoder(source, output):
     if source.resolve() == output.resolve():
         raise SystemExit("Refusing to modify the upstream source")
     code = source.read_text(encoding="utf-8")
+    old_p_floor = "    encodeConfig.rcParams.minQP.qpInterP = 20;"
+    new_p_floor = """    // Let small desktop updates reach the I-frame precision when CBR
+    // has headroom. Keep the normal ceiling for motion and congestion.
+    const bool detail_hevc = desktop && codec_ == VideoCodecType::H265 &&
+        initial_config_.video_degradation_preference !=
+            MiniRtcVideoDegradationPreference::MaintainFrameRate;
+    encodeConfig.rcParams.minQP.qpInterP = detail_hevc ? 18 : 20;"""
+    code = replace_once(code, old_p_floor, new_p_floor, "NVENC desktop P-frame floor")
+    old_headers = """      h264.repeatSPSPPS = 1;
+    }
+
+    encoder_->CreateEncoder(&init_params);"""
+    new_headers = """      h264.repeatSPSPPS = 1;
+    }
+
+    if (desktop && (codec_ == VideoCodecType::H265 || codec_ == VideoCodecType::H264)) {
+      // Both capture paths use a limited-range BT.601 matrix on SDR desktop
+      // RGB. Signal it independently of the RGB primaries and coded size.
+      auto& formats = encodeConfig.encodeCodecConfig;
+      auto& vui = codec_ == VideoCodecType::H265
+                      ? formats.hevcConfig.hevcVUIParameters
+                      : formats.h264Config.h264VUIParameters;
+      vui.videoSignalTypePresentFlag = 1;
+      vui.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
+      vui.videoFullRangeFlag = 0;
+      vui.colourDescriptionPresentFlag = 1;
+      vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+      vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB;
+      vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_SMPTE170M;
+    }
+
+    encoder_->CreateEncoder(&init_params);"""
+    code = replace_once(code, old_headers, new_headers, "NVENC desktop color signaling")
     old_max_qp = """    encodeConfig.rcParams.maxQP.qpIntra = 35;
     encodeConfig.rcParams.maxQP.qpInterP = 37;
     encodeConfig.rcParams.maxQP.qpInterB = 40;"""
@@ -327,6 +360,18 @@ def prepare_nvidia_encoder(source, output):
   init_params.encodeConfig->rcParams.vbvBufferSize = vbv_bits;
   init_params.encodeConfig->rcParams.vbvInitialDelay = vbv_bits;"""
     code = replace_once(code, old_reconfig, new_reconfig, "nvidia_video_encoder.cpp reconfig")
+    # CurrentConfig is used by subsequent resizes and backend recovery.
+    code = replace_once(code, "  average_bitrate_ = target_bitrate;\n\n", "",
+                        "NVENC premature rate commit")
+    old_commit = """    return encoder_->Reconfigure(&reconfig_params) ? 0 : -1;
+  } catch (const NVENCException& error) {
+    LOG_WARN("NVENC bitrate reconfiguration failed: {}", error.what());"""
+    new_commit = """    if (!encoder_->Reconfigure(&reconfig_params)) return -1;
+    average_bitrate_ = target_bitrate;
+    return 0;
+  } catch (const NVENCException& error) {
+    LOG_WARN("NVENC bitrate reconfiguration failed: {}", error.what());"""
+    code = replace_once(code, old_commit, new_commit, "NVENC confirmed rate")
     write_if_changed(output, code)
 
 
@@ -424,6 +469,7 @@ def prepare_ice_agent(source, output):
     code = source.read_text(encoding="utf-8")
     old_include = "#include <gio/gnetworking.h>"
     new_include = """#include <gio/gnetworking.h>
+#include <atomic>
 #include <cstring>
 #include <cwctype>
 #include <iterator>
@@ -432,16 +478,26 @@ def prepare_ice_agent(source, output):
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #ifdef _WIN32
 #include <iphlpapi.h>
 #include <mswsock.h>
+#include <ws2ipdef.h>
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
 #endif
 #else
 #include <netinet/in.h>
 #include <netinet/ip.h>
-#endif"""
+#endif
+
+namespace {
+std::atomic<bool> g_ice_bypass_proxy{true};
+}  // namespace
+
+extern "C" void SailframeSetIceBypassProxy(bool enabled) {
+  g_ice_bypass_proxy.store(enabled, std::memory_order_relaxed);
+}"""
     code = replace_once(code, old_include, new_include, "ice_agent.cpp includes")
 
     old_local = """void PreferUnscopedLocalAddresses(NiceAgent* agent) {
@@ -469,6 +525,22 @@ def prepare_ice_agent(source, output):
            link_local_count, addresses.size());
 }"""
     new_local = """#ifdef _WIN32
+std::wstring LowerWide(const wchar_t* text) {
+  std::wstring out;
+  if (!text) return out;
+  for (; *text; ++text) out.push_back(static_cast<wchar_t>(std::towlower(*text)));
+  return out;
+}
+
+bool HasVirtualAdapterTag(const std::wstring& s) {
+  for (const wchar_t* tag : {L"meta", L"clash", L"mihomo", L"wintun", L"tap-windows",
+                             L"hyper-v", L"wsl", L"vethernet", L"virtualbox", L"vmware",
+                             L"docker", L"wireguard", L"zerotier", L"tailscale", L"openvpn"}) {
+    if (s.find(tag) != std::wstring::npos) return true;
+  }
+  return false;
+}
+
 std::set<std::string> VirtualAdapterIps() {
   std::set<std::string> excluded;
   ULONG size = 16384;
@@ -482,26 +554,13 @@ std::set<std::string> VirtualAdapterIps() {
                                   reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()), &size);
   }
   if (status != NO_ERROR) return excluded;
-  auto lower = [](const wchar_t* text) {
-    std::wstring out;
-    if (!text) return out;
-    for (; *text; ++text) out.push_back(static_cast<wchar_t>(std::towlower(*text)));
-    return out;
-  };
-  auto has_virtual_tag = [&](const std::wstring& s) {
-    for (const wchar_t* tag : {L"meta", L"clash", L"mihomo", L"wintun", L"tap-windows",
-                               L"hyper-v", L"wsl", L"vethernet", L"virtualbox", L"vmware", L"docker"}) {
-      if (s.find(tag) != std::wstring::npos) return true;
-    }
-    return false;
-  };
   for (auto* a = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()); a; a = a->Next) {
-    const std::wstring name = lower(a->FriendlyName);
-    const std::wstring desc = lower(a->Description);
+    const std::wstring name = LowerWide(a->FriendlyName);
+    const std::wstring desc = LowerWide(a->Description);
     const bool drop = a->OperStatus != IfOperStatusUp ||
                       a->IfType == IF_TYPE_TUNNEL ||
-                      has_virtual_tag(name) ||
-                      has_virtual_tag(desc);
+                      HasVirtualAdapterTag(name) ||
+                      HasVirtualAdapterTag(desc);
     if (!drop) continue;
     for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
       if (!u->Address.lpSockaddr) continue;
@@ -517,6 +576,47 @@ std::set<std::string> VirtualAdapterIps() {
     }
   }
   return excluded;
+}
+
+std::unordered_map<std::string, std::pair<ULONG, ULONG>> PhysicalAdapterIndices() {
+  std::unordered_map<std::string, std::pair<ULONG, ULONG>> result;
+  ULONG size = 16384;
+  std::vector<unsigned char> buffer(size);
+  const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+  ULONG status = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr,
+                                      reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()), &size);
+  if (status == ERROR_BUFFER_OVERFLOW) {
+    buffer.resize(size);
+    status = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr,
+                                  reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()), &size);
+  }
+  if (status != NO_ERROR) return result;
+  for (auto* a = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()); a; a = a->Next) {
+    const std::wstring name = LowerWide(a->FriendlyName);
+    const std::wstring desc = LowerWide(a->Description);
+    if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_TUNNEL ||
+        a->IfType == IF_TYPE_SOFTWARE_LOOPBACK ||
+        HasVirtualAdapterTag(name) || HasVirtualAdapterTag(desc)) {
+      continue;
+    }
+    for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+      if (!u->Address.lpSockaddr) continue;
+      char ip_buf[INET6_ADDRSTRLEN]{};
+      const int fam = u->Address.lpSockaddr->sa_family;
+      if (fam == AF_INET) {
+        const auto* sa = reinterpret_cast<const sockaddr_in*>(u->Address.lpSockaddr);
+        if (inet_ntop(AF_INET, &sa->sin_addr, ip_buf, sizeof(ip_buf))) {
+          result[ip_buf] = {a->IfIndex, a->Ipv6IfIndex};
+        }
+      } else if (fam == AF_INET6) {
+        const auto* sa6 = reinterpret_cast<const sockaddr_in6*>(u->Address.lpSockaddr);
+        if (inet_ntop(AF_INET6, &sa6->sin6_addr, ip_buf, sizeof(ip_buf))) {
+          result[ip_buf] = {a->IfIndex, a->Ipv6IfIndex};
+        }
+      }
+    }
+  }
+  return result;
 }
 #endif
 
@@ -535,24 +635,11 @@ std::unordered_map<std::string, std::string> PhysicalIpv4Gateways() {
                                   reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()), &size);
   }
   if (status != NO_ERROR) return result;
-  auto lower = [](const wchar_t* text) {
-    std::wstring out;
-    if (!text) return out;
-    for (; *text; ++text) out.push_back(static_cast<wchar_t>(std::towlower(*text)));
-    return out;
-  };
-  auto has_virtual_tag = [&](const std::wstring& s) {
-    for (const wchar_t* tag : {L"meta", L"clash", L"mihomo", L"wintun", L"tap-windows",
-                               L"hyper-v", L"wsl", L"vethernet", L"virtualbox", L"vmware", L"docker"}) {
-      if (s.find(tag) != std::wstring::npos) return true;
-    }
-    return false;
-  };
   for (auto* a = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()); a; a = a->Next) {
-    const std::wstring name = lower(a->FriendlyName);
-    const std::wstring desc = lower(a->Description);
+    const std::wstring name = LowerWide(a->FriendlyName);
+    const std::wstring desc = LowerWide(a->Description);
     if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_TUNNEL ||
-        has_virtual_tag(name) || has_virtual_tag(desc)) {
+        HasVirtualAdapterTag(name) || HasVirtualAdapterTag(desc)) {
       continue;
     }
     std::string gw;
@@ -664,8 +751,9 @@ void PreferUnscopedLocalAddresses(NiceAgent* agent) {
   // Exclude link-local IPv6, APIPA, Clash/Mihomo Meta TUN (198.18.0.0/15),
   // virtual/WSL adapters, and excess temporary SLAAC IPv6 addresses (>2 per /64).
   GList* interfaces = nice_interfaces_get_local_ips(FALSE);
+  const bool bypass_proxy = g_ice_bypass_proxy.load(std::memory_order_relaxed);
 #ifdef _WIN32
-  const std::set<std::string> virtual_ips = VirtualAdapterIps();
+  const std::set<std::string> virtual_ips = bypass_proxy ? VirtualAdapterIps() : std::set<std::string>{};
 #endif
   std::vector<NiceAddress> addresses;
   std::unordered_map<std::string, int> v6_prefix_counts;
@@ -678,9 +766,10 @@ void PreferUnscopedLocalAddresses(NiceAgent* agent) {
     const bool is_v6 = nice_address_ip_version(&address) == 6;
     const bool link_local_v6 = is_v6 && nice_address_is_linklocal(&address);
     const bool apipa_v4 = ip.rfind("169.254.", 0) == 0;
-    const bool benchmark_tun_v4 = ip.rfind("198.18.", 0) == 0 || ip.rfind("198.19.", 0) == 0;
+    const bool benchmark_tun_v4 = bypass_proxy &&
+        (ip.rfind("198.18.", 0) == 0 || ip.rfind("198.19.", 0) == 0);
 #ifdef _WIN32
-    const bool virtual_nic = virtual_ips.count(ip) > 0;
+    const bool virtual_nic = bypass_proxy && virtual_ips.count(ip) > 0;
 #else
     const bool virtual_nic = false;
 #endif
@@ -708,6 +797,15 @@ void PreferUnscopedLocalAddresses(NiceAgent* agent) {
            excluded_count, addresses.size());
 }"""
     code = replace_once(code, old_local, new_local, "ice_agent.cpp local_addresses")
+    code = replace_once(
+        code,
+        "  nice_thread_ = std::thread([this, host_udp_ports]() {\n",
+        "  nice_thread_ = std::thread([this, host_udp_ports]() {\n"
+        "#ifdef _WIN32\n"
+        "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);\n"
+        "#endif\n",
+        "ice_agent.cpp thread_priority",
+    )
     code = replace_once(code, "  destroyed_.store(false);",
                         "  CancelRelayDefer(this);\n  destroyed_.store(false);",
                         "ice_agent.cpp create_reset_defer")
@@ -894,11 +992,38 @@ void PreferUnscopedLocalAddresses(NiceAgent* agent) {
         g_socket_set_option(socket, IPPROTO_IPV6, IPV6_TCLASS, 0x88, nullptr);
       }
 #ifdef _WIN32
+      const SOCKET raw_fd = static_cast<SOCKET>(g_socket_get_fd(socket));
       BOOL conn_reset = FALSE;
       DWORD bytes_returned = 0;
-      WSAIoctl(static_cast<SOCKET>(g_socket_get_fd(socket)), SIO_UDP_CONNRESET,
+      WSAIoctl(raw_fd, SIO_UDP_CONNRESET,
                &conn_reset, sizeof(conn_reset), nullptr, 0, &bytes_returned,
                nullptr, nullptr);
+      if (g_ice_bypass_proxy.load(std::memory_order_relaxed)) {
+        if (auto* local_addr = g_socket_get_local_address(socket, nullptr)) {
+          if (G_IS_INET_SOCKET_ADDRESS(local_addr)) {
+            auto* inet = G_INET_SOCKET_ADDRESS(local_addr);
+            if (auto* ip_obj = g_inet_socket_address_get_address(inet)) {
+              if (gchar* ip_str = g_inet_address_to_string(ip_obj)) {
+                const auto indices = PhysicalAdapterIndices();
+                const auto found = indices.find(ip_str);
+                if (found != indices.end()) {
+                  if (family == G_SOCKET_FAMILY_IPV4 && found->second.first > 0) {
+                    const DWORD net_idx = htonl(found->second.first);
+                    setsockopt(raw_fd, IPPROTO_IP, IP_UNICAST_IF,
+                               reinterpret_cast<const char*>(&net_idx), sizeof(net_idx));
+                  } else if (family == G_SOCKET_FAMILY_IPV6 && found->second.second > 0) {
+                    const DWORD host_idx = found->second.second;
+                    setsockopt(raw_fd, IPPROTO_IPV6, IPV6_UNICAST_IF,
+                               reinterpret_cast<const char*>(&host_idx), sizeof(host_idx));
+                  }
+                }
+                g_free(ip_str);
+              }
+            }
+          }
+          g_object_unref(local_addr);
+        }
+      }
       if (family == G_SOCKET_FAMILY_IPV4 &&
           !direct_policy_.enabled() && !MiniRtcIsRelayOnly(turn_mode_)) {
         const auto gateways = PhysicalIpv4Gateways();
@@ -963,7 +1088,232 @@ gboolean OnRelayDeferTimerStatic(gpointer data) {
     write_if_changed(output, code)
 
 
+def instrument_video_pipeline(code):
+    """Private instrumentation for the statically linked Windows SDK."""
+    def patch(old, new, label):
+        nonlocal code
+        code = replace_once(code, old, new, "video " + label)
+
+    patch('#include "ice_transport_controller.h"',
+          '#include "ice_transport_controller.h"\n#include "video_probe.h"', "probe header")
+    old = """  if (video_send_paused_) return 0;
+  context->last_capture_time = clock_->CurrentTimeMs();"""
+    patch(old, """  auto* probe = media_config_.video_content_type == MiniRtcVideoContentType::ScreenContent
+                    ? ::sailframe::PacedVideoScopeV2::active() : nullptr;
+  if (probe) {
+    probe->current.available = true;
+    ++probe->current.observed;
+    if (video_send_paused_) ++probe->current.paused;
+  }
+""" + old, "probe entry")
+    old = """  if (context->desired_target_bitrate && *context->desired_target_bitrate <= 0)
+    return 0;"""
+    patch(old, """  if (context->desired_target_bitrate && *context->desired_target_bitrate <= 0) {
+    if (probe) ++probe->current.no_budget;
+    return 0;
+  }""", "zero allocation")
+    old = """  if (!media_transport_ready_.load()) {
+    context->video_send_diagnostics.EndAdmissionRun();"""
+    patch(old, old + """
+    if (probe) ++probe->current.not_ready;""", "transport readiness")
+    old = "      if (expected_queue_full || oldest_packet_expired) {"
+    patch(old, """      if (probe) probe->current.observe_pacer(expected_queue.ms(), oldest_wait.ms(),
+                                              expected_queue_full, oldest_packet_expired);
+""" + old, "pacer samples")
+    old = """    const int admission_fps = context->admission_frame_rate.value_or(media_config_.max_frame_rate);
+    if (!video_frame_cadences_[channel_name].Accept(clock_->CurrentTimeUs(), admission_fps))
+      return 0;
+    if (context->awaiting_budget_keyframe &&
+        clock_->CurrentTimeMs() < context->keyframe_retry_after_ms)
+      return 0;"""
+    patch(old, """    // FramePump already paces static and changing images. A second clock
+    // would reject on conversion jitter or a lower estimated motion budget.
+    const int budget_fps = context->admission_frame_rate.value_or(media_config_.max_frame_rate);
+    const int admission_fps = probe ? media_config_.max_frame_rate : budget_fps;
+    if (probe) {
+      probe->current.budget_fps = budget_fps;
+      probe->current.admission_fps = admission_fps;
+    } else if (!video_frame_cadences_[channel_name].Accept(clock_->CurrentTimeUs(), admission_fps)) {
+      return 0;
+    }
+    if (context->awaiting_budget_keyframe &&
+        clock_->CurrentTimeMs() < context->keyframe_retry_after_ms) {
+      if (probe) ++probe->current.key_wait;
+      return 0;
+    }""", "cadence and keyframe wait")
+    for anchor, counter in (
+        ("              clock_->CurrentTimeUs(), admission_fps, keyframe_pending)) {", "rate_control"),
+        ("    if (context->encode_frame_queued) {", "busy"),
+    ):
+        indent = "      " if counter == "busy" else "        "
+        patch(anchor, anchor + f"\n{indent}if (probe) ++probe->current.{counter};", counter)
+
+    old = """    context->encode_frame_queued = true;
+    encode_queue->PostTask([weak_self, weak_context, encode_queue, channel_name,"""
+    patch(old, """    if (probe) ++probe->current.admitted;
+""" + old + """
+                            counters = probe ? probe->encoder : nullptr,""", "admission")
+    old = "      int64_t queue_delay_ms = encode_queue->CurrentTaskQueueDelayMs();"
+    patch(old, old + """
+      if (counters) counters->queued(queue_delay_ms);""", "encoder queue wait")
+    old = "      [[maybe_unused]] const int encode_result = context->codec->Encode("
+    patch(old, """      if (counters) counters->calls.fetch_add(1, std::memory_order_relaxed);
+""" + old, "encode call")
+    old = """           settings_generation, is_first_callback = true](
+              const EncodedFrame& encoded_frame) mutable -> int {"""
+    patch(old, old.replace("settings_generation,", "settings_generation, counters,") + """
+            if (counters) counters->output(encoded_frame.EncodedWidth(), encoded_frame.EncodedHeight());""",
+          "encoded output")
+    old = "      if (encode_result < 0 && force_i_frame) self->FullIntraRequest(channel_name);"
+    patch(old, """      if (encode_result < 0 && counters)
+        counters->negative.fetch_add(1, std::memory_order_relaxed);
+""" + old, "negative encode result")
+
+    # Repeated desktop frames are cheap but not sparse. Let a healthy, lightly
+    # loaded HEVC stream use the existing bounded still-page recovery path.
+    old = """          // An on-demand desktop can be idle even between ALR estimates.
+          // Require recent small delta frames as well as sparse captures: a
+          // backlogged encoder or a slowly updating video is not a still page.
+          bool idle_detail = false;
+          if (resolution_adapter_->IsHighDetailBalancedHevc() &&
+              !static_content_network_critical && context->frame_admission_metrics_ready &&
+              context->measured_capture_input_frame_rate > 0 &&
+              context->measured_capture_input_frame_rate <= 15) {
+            const size_t max_delta = context->video_rate_control.max_delta_frame_bytes(now_ms);
+            idle_detail = max_delta > 0 &&
+                max_delta < static_cast<size_t>(std::max(0, sub_target_bitrate) / (8 * 30)) &&
+                context->video_rate_control.encoded_bitrate_bps(now_ms) < sub_target_bitrate / 4;
+          }"""
+    new = """          // A paced still desktop can produce 144 small deltas per second.
+          // Don't mistake sparse encoder output from a backlog for spare capacity.
+          const int capture_fps = context->measured_capture_input_frame_rate;
+          const bool paced_detail = static_alr && capture_fps > 15 &&
+              context->encoded_frame_rate_ready &&
+              context->measured_encoded_frame_rate * 10 >= capture_fps * 9 &&
+              context->frame_admission_pacer_rejected_samples == 0 &&
+              context->frame_admission_encode_queue_dropped_samples == 0 &&
+              context->encode_queue_delay_window_ready &&
+              context->p95_encode_queue_delay_ms < std::max(1, 1000 / capture_fps);
+          bool idle_detail = false;
+          if (resolution_adapter_->IsHighDetailBalancedHevc() &&
+              !static_content_network_critical && context->frame_admission_metrics_ready &&
+              capture_fps > 0 && (capture_fps <= 15 || paced_detail)) {
+            const size_t max_delta = context->video_rate_control.max_delta_frame_bytes(now_ms);
+            const int delta_budget = std::max(0, sub_target_bitrate) / (8 * std::max(30, capture_fps));
+            idle_detail = max_delta > 0 && max_delta < static_cast<size_t>(delta_budget) &&
+                context->video_rate_control.encoded_bitrate_bps(now_ms) < sub_target_bitrate / 4;
+          }"""
+    patch(old, new, "paced static detail")
+
+    # An in-place fps change may leave the bitrate unchanged for the entire
+    # session. Keep the adjuster's ceiling in sync without resetting samples.
+    old = """      if (prepared.apply_frame_rate_limit) continue;
+      if (prepared.previous) {
+        retired_encoders.push_back(std::move(context->codec));
+        context->codec = std::move(prepared.codec);"""
+    new = """      if (prepared.apply_frame_rate_limit) {
+        if (context->applied_target_bitrate) {
+          context->video_rate_control.OnEncoderRateApplied(
+              *context->applied_target_bitrate, frame_rate, self->clock_->CurrentTimeMs());
+        }
+        continue;
+      }
+      if (prepared.previous) {
+        retired_encoders.push_back(std::move(context->codec));
+        context->codec = std::move(prepared.codec);
+        // Init can clamp the bitrate. Only a successful update on this
+        // encoder can confirm the next positive allocation.
+        context->applied_target_bitrate.reset();"""
+    patch(old, new, "live encoder rate state")
+
+    # Same rolling samples and exact p95, without a vector allocation per frame
+    # while holding the stream lock. Scratch is never shared across threads.
+    patch("""  std::vector<int> queue_delay_values;
+  queue_delay_values.reserve(context->encode_queue_delay_samples.size());""",
+          """  thread_local std::vector<int> queue_delay_values;
+  queue_delay_values.clear();
+  if (!queue_delay_values.capacity()) queue_delay_values.reserve(160);""",
+          "queue delay scratch")
+    return code
+
+
+def prepare_video_statistics(source, output):
+    """Count original video RTP at the pacer's successful send, not at enqueue."""
+    if source.resolve() == output.resolve():
+        raise SystemExit("Refusing to modify the upstream source")
+    code = source.read_text(encoding="utf-8")
+    if "IncrementVideoOutboundRtpPacketCount(" in code or "UpdateVideoOutboundBytes(" in code:
+        raise SystemExit("Review MiniRTC video send accounting before rebuilding Sailframe")
+    old = """          self->OnSentPacket(*packet, feedback_registration, pacing_info);"""
+    new = """          // Count RTP bytes before SRTP overhead, excluding RTX, FEC and padding.
+          if (self->ice_io_statistics_ &&
+              packet->packet_type() == webrtc::RtpPacketMediaType::kVideo) {
+            self->ice_io_statistics_->UpdateVideoOutboundBytes(
+                static_cast<uint32_t>(packet->Size()));
+            self->ice_io_statistics_->IncrementVideoOutboundRtpPacketCount();
+          }
+
+""" + old
+    code = replace_once(code, old, new, "paced video send statistics")
+    code = instrument_video_pipeline(code)
+    write_if_changed(output.with_name("video_probe.h"),
+                     Path(__file__).with_name("video_probe.h").read_text(encoding="utf-8"))
+    write_if_changed(output, code)
+
+
+def prepare_rtp_video_receiver(source, output):
+    if source.resolve() == output.resolve():
+        raise SystemExit("Refusing to modify the upstream source")
+    code = source.read_text(encoding="utf-8")
+    code = replace_once(
+        code,
+        '#include "rtp_video_receiver.h"',
+        '#include "rtp_video_receiver.h"\n#ifdef _WIN32\n#include <windows.h>\n#endif',
+        "rtp_video_receiver.cpp includes",
+    )
+    code = replace_once(
+        code,
+        "void RtpVideoReceiver::RtcpThread() {\n",
+        "void RtpVideoReceiver::RtcpThread() {\n"
+        "#ifdef _WIN32\n"
+        "  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);\n"
+        "#endif\n",
+        "rtp_video_receiver.cpp thread_priority",
+    )
+    write_if_changed(output, code)
+
+
+def prepare_nack_requester(source, output):
+    if source.resolve() == output.resolve():
+        raise SystemExit("Refusing to modify the upstream source")
+    code = source.read_text(encoding="utf-8")
+    code = replace_once(
+        code,
+        "constexpr int kMaxNackRetries = 100;",
+        "constexpr int kMaxNackRetries = 6;",
+        "nack_requester.cc max_retries",
+    )
+    code = replace_once(
+        code,
+        "  while (it != nack_list_.end()) {\n    if (it->second.send_pending) {",
+        "  while (it != nack_list_.end()) {\n"
+        "    const int64_t max_age_ms =\n"
+        "        std::clamp<int64_t>(rtt_.ms() * 3, 180, 500);\n"
+        "    if (now - it->second.created_at_time > TimeDelta::Millis(max_age_ms)) {\n"
+        "      it = nack_list_.erase(it);\n"
+        "      continue;\n"
+        "    }\n"
+        "    if (it->second.send_pending) {",
+        "nack_requester.cc expire_stale",
+    )
+    write_if_changed(output, code)
+
+
 def prepare(minirtc_source, build_dir):
+    prepare_video_statistics(
+        minirtc_source / "src/transport/ice_transport_controller.cpp",
+        build_dir / "ice_transport_controller.cpp",
+    )
     prepare_fec_adaptation(
         minirtc_source / "src/fec/fec_adaptation_controller.cpp",
         build_dir / "fec_adaptation_controller.cpp",
@@ -988,6 +1338,10 @@ def prepare(minirtc_source, build_dir):
         minirtc_source / "src/qos/frame_dropper.cc",
         build_dir / "frame_dropper.cc",
     )
+    prepare_nack_requester(
+        minirtc_source / "src/qos/nack_requester.cc",
+        build_dir / "nack_requester.cc",
+    )
     prepare_nvidia_encoder(
         minirtc_source / "src/media/video/encode/nvcodec/nvidia_video_encoder.cpp",
         build_dir / "nvidia_video_encoder.cpp",
@@ -995,6 +1349,10 @@ def prepare(minirtc_source, build_dir):
     prepare_resolution_adapter(
         minirtc_source / "src/media/resolution_adapter/resolution_adapter.cpp",
         build_dir / "resolution_adapter.cpp",
+    )
+    prepare_rtp_video_receiver(
+        minirtc_source / "src/transport/channel/rtp_video_receiver.cpp",
+        build_dir / "rtp_video_receiver.cpp",
     )
     prepare_ice_agent(
         minirtc_source / "src/ice/ice_agent.cpp",

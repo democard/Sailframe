@@ -116,4 +116,9 @@ final class WinKeys {
     static boolean modifier(int vk) {
         return vk == 0x10 || vk == CTRL || vk == 0x12 || vk == 0x5B;
     }
+
+    static boolean repeatable(int vk) {
+        return !modifier(vk) && vk != 0x14 && vk != 0x90 && vk != 0x91 &&
+                vk != 0x2C && vk != 0x13 && vk != 0x2D;
+    }
 }

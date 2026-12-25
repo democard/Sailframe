@@ -230,6 +230,10 @@ public class SessionUiTest {
             session.frame(1920, 1200);
             String diagnostic = session.fpsDiagnosticLine(72, 60);
             assertTrue(diagnostic.contains("stream_width=1920 stream_height=1200"));
+            assertTrue(diagnostic.contains("pending_replaced_total=-1 submit_failed_total=-1"));
+            session.presentationTotals(31, 2);
+            assertTrue(session.fpsDiagnosticLine(72, 60)
+                    .contains("pending_replaced_total=31 submit_failed_total=2"));
             assertFalse(session.live());
             assertEquals("", prefs.recent());
             session.presented();

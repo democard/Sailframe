@@ -24,9 +24,8 @@ void callback(void* context, F action) noexcept {
 } // namespace
 
 Room::Room(const ServerProfile& profile) {
-    state_.server = profile.name + L" · " + wide(profile.endpoint);
+    state_.server = std::wstring(profile.name) + L" · " + wide(profile.endpoint);
     state_.server_id = wide(profile.id);
-    state_.server_name = profile.name;
     state_.phase = Phase::starting;
 }
 
@@ -52,6 +51,16 @@ void Room::accept() {
     ready_.notify_one();
 }
 
+void Room::queue_send_files(std::vector<std::wstring> paths) {
+    if (paths.empty()) return;
+    std::lock_guard lock(mutex_);
+    if (stopped() || state_.phase != Phase::active) return;
+    Event event{Event::send_files};
+    event.files = std::move(paths);
+    file_pending_.push_back(std::move(event));
+    ready_.notify_one();
+}
+
 void Room::end_locked(const wchar_t* reason, bool error) {
     if (stopped_.exchange(true)) return;
     failed_ = error;
@@ -69,6 +78,7 @@ void Room::finish(const wchar_t* reason, bool error) {
 void Room::closed() {
     std::lock_guard lock(mutex_);
     pending_.clear();
+    file_pending_.clear();
     state_.phase = failed_ ? Phase::error : Phase::idle;
 }
 
@@ -83,10 +93,13 @@ void Room::post(Event event) {
 
 bool Room::next(Event& event, Time until) {
     std::unique_lock lock(mutex_);
-    ready_.wait_until(lock, until, [this] { return stopped() || !pending_.empty(); });
-    if (stopped() || pending_.empty()) return false;
-    event = std::move(pending_.front());
-    pending_.pop_front();
+    ready_.wait_until(lock, until, [this] {
+        return stopped() || !pending_.empty() || !file_pending_.empty();
+    });
+    if (stopped() || (pending_.empty() && file_pending_.empty())) return false;
+    auto& queue = !pending_.empty() ? pending_ : file_pending_;
+    event = std::move(queue.front());
+    queue.pop_front();
     return true;
 }
 
@@ -105,9 +118,9 @@ void Room::connection(MiniRtcConnectionStatus status, std::string_view remote) {
         if (status != MiniRtcConnectionConnected) {
             if (status == MiniRtcConnectionClosed || status == MiniRtcConnectionDisconnected) {
                 remote_ended_.store(true);
-                end_locked(L"平板已断开连接", false);
+                end_locked(L"设备已断开连接", false);
             } else
-                end_locked(L"未能与平板建立连接，请检查网络。", true);
+                end_locked(L"未能与设备建立连接，请检查网络。", true);
             return;
         }
         guest_ = remote;
@@ -143,6 +156,8 @@ void Room::network(std::string_view local, std::string_view remote,
     event.rtt_ms = stats.rtt_ms;
     event.video_bitrate_bps = stats.video_outbound_stats.bitrate;
     event.video_rtp_packets = stats.video_outbound_stats.rtp_packet_count;
+    event.audio_bitrate_bps = stats.audio_outbound_stats.bitrate;
+    event.audio_rtp_packets = stats.audio_outbound_stats.rtp_packet_count;
     const auto encoder_length = strnlen_s(stats.video_encoder, sizeof(stats.video_encoder));
     event.video_encoder.assign(stats.video_encoder, encoder_length);
     post(std::move(event));
@@ -150,7 +165,19 @@ void Room::network(std::string_view local, std::string_view remote,
 
 void Room::receive(std::string_view remote, std::string_view stream, std::string_view data) {
     if (!controller(remote) || data.empty() || data.size() > 100 * 1024) return;
-    if (stream != control_stream && stream != "mouse" && stream != "keyboard") return;
+    if (stream == file_stream || stream == file_feedback_stream) {
+        if (data.size() > 64 * 1024) return;
+        std::lock_guard lock(mutex_);
+        if (stopped() || state_.phase != Phase::active) return;
+        if (!guest_.empty() && guest_ != remote) return;
+        // Keep bulk traffic isolated from control/input so it never drops a session.
+        if (file_pending_.size() >= 2048) return;
+        file_pending_.push_back({Event::packet, std::string(remote), std::string(stream), std::string(data)});
+        ready_.notify_one();
+        return;
+    }
+    if (stream != control_stream && stream != "mouse" &&
+        stream != mouse_move_stream && stream != "keyboard") return;
     {
         std::lock_guard lock(mutex_);
         if (!guest_.empty() && guest_ != remote) return;

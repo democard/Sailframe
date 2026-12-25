@@ -13,7 +13,7 @@ python .\engine\build.py
 - apps/android/.native/build/android/arm64-v8a/release/libminirtc.a（平板适配版）；
 - apps/android/.native/packages 下 build.py 列出的 ARM64 静态库及 libyuv 头文件。
 
-脚本只编译 bridge.cpp 和 video.cpp，直接链接这些静态库，不构建或打包旧应用。
+脚本编译 bridge.cpp、video.cpp、audio.cpp 及两份 MiniRTC 适配源，链接这些静态库，不构建或打包旧应用。
 链接成功后替换 jniLibs/arm64-v8a/libsailframe.so。Android debug 和 release 使用此文件；
 studio 是无原生引擎的界面预览。变更 C++ 或升级依赖后再运行脚本。
 
@@ -31,8 +31,20 @@ studio 是无原生引擎的界面预览。变更 C++ 或升级依赖后再运�
   控制端等待连接就绪及 SRTP 激活报告，向用户指定的 Windows 端定向发送控制数据。
   当前仅支持密码认证，不提供设备信任配对、无人值守监听、文件传输或音频。
 - 首屏取 Display1。HEVC 需要平板硬件解码支持；也可协商 H.264。媒体线程只保留一个待提交帧。
+  同一 Surface 内，按本机解码完成时间丢弃迟到的旧回调；时间相同或缺失时按回调到达顺序取最新有效帧。
+  分别保留最新已知时间和已提交的最大到达序号。例如依次收到时间戳 30、缺失、20 时，最后一帧仍会被丢弃。
+  换屏时仍在复制的旧画面不会交给新 Surface。丢弃迟到帧不计入已占用送屏槽的替换次数。
   frame 表示成功向指定的 Surface 提交，不是面板实测刷新率；stats 的帧率按解码回调计数，
   路径、RTT 和实际解码器来自 MiniRTC，而不是用户设置的偏好。
+- 原生送屏按本地收到 VSync 的时刻检测时钟中断。连续 1.5 个刷新周期没有新信号时，
+  待送帧可以直接提交，直到下一次 VSync。首次提交不等时钟；此前从未收到 VSync 时，
+  从首次提交开始计时。画面停顿本身不会触发时钟中断。边界用例见 `tests/video_pacing_test.cpp`。
+- 手指滑动和鼠标移动各只保留一个待发样本。报告 144 Hz 时最小发送间隔为 6 ms，
+  120 Hz 及以下或刷新率未知时为 8 ms，鼠标按键拖动时为 4 ms。按下、抬起和取消不等计时器，
+  上一手势的计时器不能清掉下一手势。这里的间隔是发送限流，不是实测输入延迟。
+- 请求 144 Hz 后，`StreamSurface` 等待 600 ms 再评估实际刷新率，不会因中间状态提前改票。
+  例如当前 60 Hz 且还有同尺寸 120 Hz 模式时可改投 120 Hz；已经在 120 Hz 时保留 144 Hz 请求。
+  这只影响显示模式选择，不改变远端采集帧率或对解码输出另设限速。
 - 控制端通过 supports_cursor_image 请求 Windows 的 PNG 位图。JNI 接收 cursor_image 和 mouse，
   Link 在工作线程解码。DesktopView 根据 image_id 匹配形状更新，按图像到达顺序缓存最近 64 张。
   图像和热点使用相同的桌面缩放比例。电脑已把光标画进视频时，平板不重复叠加。

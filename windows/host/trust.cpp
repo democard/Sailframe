@@ -405,7 +405,7 @@ void clear_device_trust(const ServerProfile& profile) {
 }
 
 void clear_device_trust() {
-    const auto& profiles = builtin_server_profiles();
-    if (!profiles.empty()) clear_device_trust(profiles[0]);
+    const auto& list = builtin_server_profiles();
+    if (!list.empty()) clear_device_trust(list.front());
 }
 } // namespace sailframe

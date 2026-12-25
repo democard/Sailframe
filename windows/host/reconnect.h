@@ -25,17 +25,37 @@ public:
     }
 
     bool enabled() const { return enabled_; }
+    bool locked() const { return locked_; }
     int attempts() const { return attempts_; }
     bool waiting() const { return next_retry_.has_value(); }
 
     void arm() {
+        if (locked_) return;
+        resume_ = false;
         enabled_ = true;
         reset_backoff();
     }
 
     void cancel() {
+        resume_ = false;
         enabled_ = false;
         reset_backoff();
+    }
+
+    void on_lock(bool was_listening) {
+        locked_ = true;
+        resume_ = resume_ || (enabled_ && (was_listening || waiting()));
+        enabled_ = false;
+        reset_backoff();
+    }
+
+    void on_unlock() { locked_ = false; }
+
+    // Unlock and worker shutdown can arrive in either order.
+    bool resume_if_closed(bool closed) {
+        if (locked_ || !closed || !resume_) return false;
+        arm();
+        return true;
     }
 
     void on_online() { reset_backoff(); }
@@ -66,6 +86,7 @@ public:
     }
 
 private:
+    bool locked_ = false, resume_ = false;
     bool enabled_ = true;
     int attempts_ = 0;
     std::optional<Time> next_retry_;

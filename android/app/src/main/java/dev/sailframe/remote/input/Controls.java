@@ -127,6 +127,26 @@ public final class Controls implements View.OnTouchListener, View.OnGenericMotio
         return eligible() && pointer.handle(v, e);
     }
 
+    public boolean onCapturedPointer(View v, MotionEvent e) {
+        return eligible() && pointer.handleCaptured(v.getWidth(), v.getHeight(), PointerInput.dragSlop(v), e);
+    }
+
+    public float pointerX() {
+        return pointer.pointerX();
+    }
+
+    public float pointerY() {
+        return pointer.pointerY();
+    }
+
+    public boolean hasPointerLocation() {
+        return pointer.hasMouseLocation();
+    }
+
+    public void releasePointer() {
+        pointer.reset();
+    }
+
     public static boolean accessibilityEnabled(Context context) {
         return KeyCapture.enabled(context);
     }

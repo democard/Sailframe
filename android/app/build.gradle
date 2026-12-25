@@ -5,6 +5,7 @@ def localFile = rootProject.file('private.properties')
 if (localFile.exists()) localFile.withInputStream { env.load(it) }
 def defaultHost = env.getProperty('serverHost', '')
 def defaultPort = env.getProperty('serverPort', '9090').toInteger()
+def defaultName = env.getProperty('serverName', '主服务器').replace('"', '')
 if (!(defaultHost ==~ /[A-Za-z0-9.:-]*/) || !(defaultPort in 1..65535)) throw new GradleException('Invalid private server')
 def serverCaPin = env.getProperty('serverCaPin', '')
 if (serverCaPin && (!defaultHost || !(serverCaPin ==~ /[A-Za-z0-9+\/]{43}=/))) {
@@ -12,6 +13,7 @@ if (serverCaPin && (!defaultHost || !(serverCaPin ==~ /[A-Za-z0-9+\/]{43}=/))) {
 }
 def secondaryHost = env.getProperty('secondaryHost', '')
 def secondaryPort = env.getProperty('secondaryPort', '9090').toInteger()
+def secondaryName = env.getProperty('secondaryName', '备用服务器').replace('"', '')
 if (!(secondaryHost ==~ /[A-Za-z0-9.:-]*/) || !(secondaryPort in 1..65535)) throw new GradleException('Invalid secondary server')
 def secondaryCaPin = env.getProperty('secondaryCaPin', '')
 if (secondaryCaPin && (!secondaryHost || !(secondaryCaPin ==~ /[A-Za-z0-9+\/]{43}=/))) {
@@ -28,15 +30,17 @@ android {
         applicationId 'dev.sailframe.remote'
         minSdk 26
         targetSdk 36
-        versionCode 12
-        versionName '0.2.1'
+        versionCode 25
+        versionName '0.3.0'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField 'String','DEFAULT_HOST','"' + defaultHost + '"'
         buildConfigField 'int','DEFAULT_PORT',defaultPort.toString()
         buildConfigField 'String','SERVER_CA_PIN','"' + serverCaPin + '"'
+        buildConfigField 'String','DEFAULT_NAME','"' + defaultName + '"'
         buildConfigField 'String','SECONDARY_HOST','"' + secondaryHost + '"'
         buildConfigField 'int','SECONDARY_PORT',secondaryPort.toString()
         buildConfigField 'String','SECONDARY_CA_PIN','"' + secondaryCaPin + '"'
+        buildConfigField 'String','SECONDARY_NAME','"' + secondaryName + '"'
     }
     buildFeatures { buildConfig = true }
     compileOptions {
@@ -50,7 +54,13 @@ android {
     }
     buildTypes {
         debug { ndk { abiFilters 'arm64-v8a' } }
-        release { ndk { abiFilters 'arm64-v8a' }; minifyEnabled false }
+        release {
+            ndk { abiFilters 'arm64-v8a' }
+            signingConfig signingConfigs.debug
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
         studio {
             debuggable true
             signingConfig signingConfigs.debug
@@ -58,6 +68,10 @@ android {
             versionNameSuffix '-studio'
             buildConfigField 'String','DEFAULT_HOST','"desk.home"'
             buildConfigField 'String','SERVER_CA_PIN','""'
+            buildConfigField 'String','DEFAULT_NAME','"主服务器"'
+            buildConfigField 'String','SECONDARY_HOST','""'
+            buildConfigField 'String','SECONDARY_CA_PIN','""'
+            buildConfigField 'String','SECONDARY_NAME','"备用服务器"'
         }
     }
     packaging.jniLibs.useLegacyPackaging = false

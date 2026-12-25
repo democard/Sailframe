@@ -96,6 +96,33 @@ void test() {
     info.ptScreenPos.x = 1;
     sample();
     require(images.size() == 3 && states.back()["image_id"] == images.back()["image_id"], "retry");
+
+    // Distinct custom HCURSOR handles with identical bitmaps must reuse the cached image_id.
+    HCURSOR cloned_a = reinterpret_cast<HCURSOR>(CopyIcon(LoadCursorW(nullptr, IDC_ARROW)));
+    HCURSOR cloned_b = reinterpret_cast<HCURSOR>(CopyIcon(LoadCursorW(nullptr, IDC_ARROW)));
+    require(cloned_a != nullptr && cloned_b != nullptr && cloned_a != cloned_b, "clone cursors");
+    info.hCursor = cloned_a;
+    sample();
+    const size_t images_after_first_clone = images.size();
+    const auto first_clone_id = states.back().at("image_id");
+    info.hCursor = cloned_b;
+    sample();
+    DestroyCursor(cloned_a);
+    DestroyCursor(cloned_b);
+    require(images.size() == images_after_first_clone &&
+            states.back()["image_id"] == first_clone_id,
+            "content-hash deduplication across distinct HCURSOR handles");
+
+    // Video-embedded fallback emits render_mode=2 so the tablet hides its software/hardware pointer.
+    pointer.set_embedded_in_video(true);
+    sample();
+    require(states.back()["render_mode"] == 2 && !states.back()["visible"] &&
+            !states.back().at("position_update"),
+            "embedded-in-video hides remote pointer");
+    pointer.set_embedded_in_video(false);
+    sample();
+    require(states.back()["render_mode"] == 1 && states.back()["visible"],
+            "restores remote pointer after leaving embedded cursor mode");
 }
 } // namespace
 

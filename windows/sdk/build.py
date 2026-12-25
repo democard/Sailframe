@@ -15,9 +15,8 @@ DEFAULT_CUDA = HERE / "build/cuda/nvidia/cuda_runtime"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, default=HERE.parent.parent / "third_party" / "minirtc-sdk")
-    parser.add_argument("--xmake", type=Path, default=Path(shutil.which("xmake") or "xmake"))
-    parser.add_argument("--global-dir", type=Path,
-                        default=Path(os.getenv("XMAKE_GLOBALDIR", str(Path.home() / ".xmake"))))
+    parser.add_argument("--xmake", type=Path, default=Path("D:/tools/xmake-3.1.2/xmake/xmake.exe"))
+    parser.add_argument("--global-dir", type=Path, default=Path("D:/xmake_global"))
     parser.add_argument("--build-dir", type=Path, default=HERE / "build")
     parser.add_argument("--cuda", type=Path, default=Path(os.getenv("CUDA_PATH", DEFAULT_CUDA)))
     parser.add_argument("--jobs", type=int, default=8)

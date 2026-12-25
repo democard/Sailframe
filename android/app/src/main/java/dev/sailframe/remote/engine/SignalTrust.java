@@ -14,15 +14,75 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
 /** Select trust anchors before opening the signalling connection, never from a peer's chain. */
-final class SignalTrust {
+public final class SignalTrust {
     private SignalTrust() {}
 
+    public static final class InstalledCa {
+        public final String label;
+        public final String pin;
+
+        InstalledCa(String label, String pin) {
+            this.label = label;
+            this.pin = pin;
+        }
+    }
+
     static final class MissingAnchor extends GeneralSecurityException {}
+
+    /** Lists valid user-installed CA certificates from AndroidCAStore without throwing. */
+    public static List<InstalledCa> listUserCas() {
+        LinkedHashMap<String, InstalledCa> found = new LinkedHashMap<>();
+        try {
+            KeyStore installed = KeyStore.getInstance("AndroidCAStore");
+            installed.load(null);
+            MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+            Base64.Encoder b64 = Base64.getEncoder();
+            var aliases = installed.aliases();
+            while (aliases.hasMoreElements()) {
+                String alias = aliases.nextElement();
+                if (alias == null || !alias.startsWith("user:")) continue;
+                var cert = installed.getCertificate(alias);
+                if (!(cert instanceof X509Certificate root) || root.getBasicConstraints() < 0) continue;
+                try {
+                    root.checkValidity();
+                } catch (Exception expired) {
+                    continue;
+                }
+                String pin = b64.encodeToString(sha256.digest(root.getEncoded()));
+                if (!found.containsKey(pin)) {
+                    found.put(pin, new InstalledCa(extractCaLabel(root), pin));
+                }
+            }
+        } catch (Exception ignored) {
+            return Collections.emptyList();
+        }
+        return new ArrayList<>(found.values());
+    }
+
+    private static String extractCaLabel(X509Certificate cert) {
+        String dn = cert.getSubjectX500Principal().getName();
+        String cn = readRdn(dn, "CN=");
+        if (!cn.isEmpty()) return cn;
+        String org = readRdn(dn, "O=");
+        if (!org.isEmpty()) return org;
+        return dn.isEmpty() ? "用户根证书" : dn;
+    }
+
+    private static String readRdn(String dn, String prefix) {
+        for (String part : dn.split(",")) {
+            String trimmed = part.trim();
+            if (trimmed.regionMatches(true, 0, prefix, 0, prefix.length())) {
+                return trimmed.substring(prefix.length()).trim();
+            }
+        }
+        return "";
+    }
 
     // MiniRTC reads SSL_CERT_FILE. The RTC worker serializes export, peer use and teardown.
     static String export(Context context, String host, int port) throws Exception {

@@ -236,7 +236,7 @@ public final class PointerInputTest {
         });
     }
 
-    @Test public void hoverAndButtonlessMouseNeverPressLeftOrInjectContacts() {
+    @Test public void hoverAndButtonlessMouseSynthesizeClicksWithoutInjectingContacts() {
         ui(() -> {
             var pad = new Pad();
             pad.input.nativeTouch(true);
@@ -248,7 +248,7 @@ public final class PointerInputTest {
             pad.mouse(MotionEvent.ACTION_DOWN, 0);
             pad.emit(MotionEvent.ACTION_MOVE, 800, 400, 0, InputDevice.SOURCE_MOUSE, 0, 0);
             pad.mouse(MotionEvent.ACTION_UP, 0);
-            assertEquals(Arrays.asList(0, 0, 0), pad.edges);
+            assertEquals(Arrays.asList(0, 0, 1, 2, 1, 0, 2), pad.edges);
             assertTrue(pad.frames.isEmpty());
         });
     }

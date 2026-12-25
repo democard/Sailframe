@@ -12,8 +12,8 @@
         <item name="android:colorControlHighlight">#18000000</item>
         <item name="android:textColorHighlight">#33000000</item>
         <item name="android:colorError">#202020</item>
-        <item name="android:windowBackground">#0A1926</item>
-        <item name="android:navigationBarColor">#0A1926</item>
+        <item name="android:windowBackground">#1A1A3E</item>
+        <item name="android:navigationBarColor">#1A1A3E</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>

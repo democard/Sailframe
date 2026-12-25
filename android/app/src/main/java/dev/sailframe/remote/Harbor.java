@@ -10,8 +10,9 @@ import android.media.MediaPlayer;
 import android.view.*;
 import android.widget.*;
 
-/** Full-bleed Harbor scene: static JPEG fallback underneath seamless muted H.264 loop video + coastal vignette. */
+/** Full-bleed Moon Tide scene: static JPEG fallback underneath seamless muted H.264 loop video. */
 final class Harbor extends FrameLayout {
+    private final ImageView backdrop;
     private final TextureView video;
     private final View rightTint;
     private SurfaceTexture surfaceTexture;
@@ -24,9 +25,9 @@ final class Harbor extends FrameLayout {
         super(context);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
 
-        ImageView backdrop = new ImageView(context);
-        backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        backdrop.setImageResource(R.drawable.harbor_wide);
+        backdrop = new ImageView(context);
+        backdrop.setScaleType(ImageView.ScaleType.MATRIX);
+        backdrop.setImageResource(R.drawable.moontide_wide);
         addView(backdrop, MATCH_PARENT, MATCH_PARENT);
 
         video = new TextureView(context);
@@ -59,13 +60,13 @@ final class Harbor extends FrameLayout {
         View tint = new View(context);
         tint.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0x50091826, 0x00091826, 0x0007131e, 0x6607131e}));
+                new int[] {0x59171532, 0x00171532, 0x00191631, 0x71191631}));
         addView(tint, MATCH_PARENT, MATCH_PARENT);
 
         rightTint = new View(context);
         rightTint.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[] {0x0007131e, 0x0007131e, 0x3607131e}));
+                new int[] {0x001a1a3e, 0x0d1a1a3e, 0x561a1a3e}));
         rightTint.setVisibility(GONE);
         addView(rightTint, MATCH_PARENT, MATCH_PARENT);
     }
@@ -74,32 +75,46 @@ final class Harbor extends FrameLayout {
     protected void onSizeChanged(int w, int h, int oldW, int oldH) {
         super.onSizeChanged(w, h, oldW, oldH);
         rightTint.setVisibility(w > h ? VISIBLE : GONE);
+        applyCrop(w, h);
     }
 
     void startVideo() {
         wantVideo = true;
+        if (backdrop.getDrawable() == null) {
+            backdrop.setImageResource(R.drawable.moontide_wide);
+        }
         if (surfaceTexture != null && player == null) open();
     }
 
     void stopVideo() {
         wantVideo = false;
         release();
+        backdrop.setImageDrawable(null);
     }
 
     @Override
     protected void onDetachedFromWindow() {
         release();
+        backdrop.setImageDrawable(null);
         super.onDetachedFromWindow();
     }
 
     private void applyCrop(int viewW, int viewH) {
         if (viewW <= 0 || viewH <= 0 || videoW <= 0 || videoH <= 0) return;
+        float fx = viewW > viewH ? 0.28f : 0.20f;
+        float fy = viewW > viewH ? 0.48f : 0.32f;
+
+        float scale = Math.max((float) viewW / videoW, (float) viewH / videoH);
+        Matrix imgMatrix = new Matrix();
+        imgMatrix.setScale(scale, scale);
+        imgMatrix.postTranslate((viewW - videoW * scale) * fx, (viewH - videoH * scale) * fy);
+        backdrop.setImageMatrix(imgMatrix);
+
         float sx = (float) videoW / viewW;
         float sy = (float) videoH / viewH;
-        float scale = Math.max(1f / sx, 1f / sy);
-        Matrix matrix = new Matrix();
-        matrix.setScale(sx * scale, sy * scale, viewW / 2f, viewH / 2f);
-        video.setTransform(matrix);
+        Matrix videoMatrix = new Matrix();
+        videoMatrix.setScale(sx * scale, sy * scale, viewW * fx, viewH * fy);
+        video.setTransform(videoMatrix);
     }
 
     private void open() {
@@ -108,7 +123,7 @@ final class Harbor extends FrameLayout {
         try {
             surface = new Surface(surfaceTexture);
             mp = new MediaPlayer();
-            try (AssetFileDescriptor afd = getResources().openRawResourceFd(R.raw.harbor_loop)) {
+            try (AssetFileDescriptor afd = getResources().openRawResourceFd(R.raw.moontide_loop)) {
                 mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
             }
             mp.setSurface(surface);

@@ -19,6 +19,7 @@ final class Payloads {
                 .put("displays", new JSONArray())
                 .put("supports_video_codec_status", true)
                 .put("supports_cursor_image", true)
+                .put("supports_file_transfer", true)
                 .put("device_trust", new JSONObject().put("version", 1)
                         .put("public_key", devicePublicKey)));
     }
@@ -46,12 +47,18 @@ final class Payloads {
     }
 
     static byte[] video(int quality, int fps, int preference, long requestId, int captureFps) {
+        return video(quality, fps, preference, requestId, captureFps, false);
+    }
+
+    static byte[] video(int quality, int fps, int preference, long requestId, int captureFps,
+                        boolean ordered) {
         return encode(11, "video_settings", () -> new JSONObject()
                 .put("quality", quality)
                 .put("frame_rate", fps)
                 .putOpt("capture_fps", captureFps > 0 ? captureFps : null)
                 .put("preference", preference)
                 .put("request_id", requestId)
+                .putOpt("ordered", ordered ? Boolean.TRUE : null)
                 .put("accepted", false));
     }
 
@@ -78,6 +85,20 @@ final class Payloads {
 
     static byte[] privacyScreen(boolean enabled) {
         return ("{\"type\":\"privacy_screen\",\"enabled\":" + enabled + "}")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    static byte[] audioControl(boolean audioEnabled, boolean hostMuted) {
+        return ("{\"type\":\"audio_control\",\"audio_enabled\":" + audioEnabled
+                + ",\"host_muted\":" + hostMuted + "}")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    static byte[] powerControl(String action) {
+        if (!"lock".equals(action) && !"restart".equals(action) && !"shutdown".equals(action)) {
+            throw new IllegalArgumentException("Invalid power action: " + action);
+        }
+        return ("{\"type\":\"power_control\",\"action\":\"" + action + "\"}")
                 .getBytes(StandardCharsets.UTF_8);
     }
 

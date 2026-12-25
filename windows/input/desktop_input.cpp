@@ -154,42 +154,74 @@ public:
             auto drag = fingers_;
             for (size_t i = 0; i < next.size(); ++i)
                 if (next[i].phase == up) drag[i].point = next[i].point;
-            if (!publish(device, drag)) return;
+            if (!publish(device, drag, desktop)) return;
         }
-        publish(device, next);
+        publish(device, next, desktop);
     }
 
     void refresh(input::Device& device) {
-        if (active_ && Clock::now() >= due_) publish(device, fingers_);
+        if (active_ && Clock::now() >= due_) publish(device, fingers_, device.desktop());
     }
 
     void clear(input::Device& device) {
         device.cancel();
         fingers_ = {};
         active_ = false;
+        primary_id_ = -1;
     }
 
 private:
-    bool publish(input::Device& device, Fingers next) {
+    bool publish(input::Device& device, Fingers next, RECT desktop) {
         constexpr auto active = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
         constexpr POINTER_FLAGS flags[] = {
             POINTER_FLAG_DOWN | active, POINTER_FLAG_UPDATE | active,
             POINTER_FLAG_UP, POINTER_FLAG_UP | POINTER_FLAG_CANCELED
         };
+        int down_count = 0;
+        int first_down_id = -1;
+        for (UINT id = 0; id < next.size(); ++id) {
+            if (next[id].phase == down) {
+                if (first_down_id < 0) first_down_id = static_cast<int>(id);
+                ++down_count;
+            }
+        }
+        if (!active_ && first_down_id >= 0) {
+            primary_id_ = first_down_id;
+            // Sync OS cursor before a fresh single-finger tap so legacy controls
+            // and menus reading cursor position respond at the tapped point.
+            if (down_count == 1) {
+                const auto& pt = next[first_down_id].point;
+                device.move_cursor(desktop.left + pt.x, desktop.top + pt.y);
+            }
+        } else if (primary_id_ >= 0 && next[primary_id_].phase == inactive) {
+            primary_id_ = first_down_id;
+        }
+
         std::array<POINTER_TYPE_INFO, input::max_contacts> frame{};
         UINT count = 0;
         bool remains = false;
+        bool clear_primary = false;
         for (UINT id = 0; id < next.size(); ++id) {
             auto& finger = next[id];
             if (finger.phase == inactive) continue;
             if (count == frame.size()) return false;
             auto& pointer = frame[count++];
             pointer.type = PT_TOUCH;
+            pointer.touchInfo.touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_PRESSURE;
+            pointer.touchInfo.pressure = 512;
+            pointer.touchInfo.rcContact = {
+                finger.point.x - 2, finger.point.y - 2,
+                finger.point.x + 2, finger.point.y + 2
+            };
             auto& info = pointer.touchInfo.pointerInfo;
             info.pointerType = PT_TOUCH;
             info.pointerId = id + 1;
             info.ptPixelLocation = finger.point;
             info.pointerFlags = flags[finger.phase];
+            if (static_cast<int>(id) == primary_id_) {
+                info.pointerFlags |= POINTER_FLAG_PRIMARY;
+                if (finger.phase >= up) clear_primary = true;
+            }
             finger.phase = finger.phase >= up ? inactive : move;
             remains |= finger.phase == move;
         }
@@ -199,12 +231,14 @@ private:
         }
         fingers_ = next;
         active_ = remains;
+        if (clear_primary || !remains) primary_id_ = -1;
         due_ = Clock::now() + std::chrono::milliseconds(48);
         return true;
     }
 
     Fingers fingers_{};
     bool active_{};
+    int primary_id_ = -1;
     Clock::time_point due_{};
 };
 } // namespace

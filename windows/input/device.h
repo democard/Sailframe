@@ -14,6 +14,7 @@ public:
 
     RECT desktop() const;
     UINT send(INPUT* events, UINT count = 1);
+    void move_cursor(int x, int y);
     bool supports_touch() const;
     bool touch(const POINTER_TYPE_INFO* points, UINT count);
     void cancel();

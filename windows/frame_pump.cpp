@@ -107,7 +107,9 @@ Counts FramePump::run(const Capture& capture, const Report& report) {
         case Result::busy: ++counts.busy; break;
         }
         const Tick after = clock_now();
-        counts.skipped += timeline.advance(after);
+        const auto skipped = timeline.advance(after);
+        counts.skipped += skipped;
+        if (!skipped && timeline.due() == after) ++counts.near_deadlines;
         if (report && after - report_at >= hz) {
             try { report(counts, after - report_at); } catch (...) { /* diagnostics never stop capture */ }
             report_at = after;

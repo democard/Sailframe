@@ -1,7 +1,9 @@
 #include "video.h"
+#include "vsync_watchdog.h"
 
 #include <libyuv/convert_argb.h>
 
+#include <algorithm>
 #include <chrono>
 #include <climits>
 #include <condition_variable>
@@ -130,31 +132,26 @@ struct Video::State {
   explicit State(FramePosted listener)
       : posted(std::move(listener)), worker([this] { run(); }) {}
 
-  bool can_submit_locked() const {
-    if (!pending) return false;
-    if (vsync_period_ns <= 0) return true;
-    if (vsync_due || last_submit_ns == 0) return true;
-    const int64_t now = now_ns();
-    if (vsync_open_until_ns > 0 && now <= vsync_open_until_ns) return true;
-    const int64_t idle_bypass = (vsync_period_ns * 3) / 2;  // 1.5 * T
-    return (now - last_submit_ns) >= idle_bypass;
-  }
-
   void setDisplayHz(int hz) {
     std::lock_guard lock(mailbox);
     const int clamped = (hz >= 24 && hz <= 240) ? hz : 0;
-    if (display_hz == clamped) return;
+    if (display_hz == clamped && (clamped != 0 || vsync_period_ns == 0)) return;
     display_hz = clamped;
     vsync_period_ns = clamped > 0 ? (1'000'000'000LL / clamped) : 0;
     vsync_due = false;
+    watchdog = {};
     vsync_open_until_ns = 0;
-    if (can_submit_locked()) wake.notify_one();
+    last_vsync_ns = 0;
+    pending_period_streak = 0;
+    if (pending) wake.notify_one();  // Recompute the current frame's deadline.
   }
 
   void vsync(int64_t frame_time_ns) {
     std::lock_guard lock(mailbox);
+    if (!accepting) return;
     if (frame_time_ns > 0) {
-      if (last_vsync_ns > 0 && frame_time_ns > last_vsync_ns) {
+      if (frame_time_ns <= last_vsync_ns) return;
+      if (!watchdog.missing() && last_vsync_ns > 0) {
         const int64_t delta = frame_time_ns - last_vsync_ns;
         // Accept valid single-VSync hardware intervals (22 Hz – 285 Hz).
         if (delta >= 3'500'000LL && delta <= 45'000'000LL) {
@@ -181,16 +178,16 @@ struct Video::State {
       }
       last_vsync_ns = frame_time_ns;
     }
-    if (vsync_period_ns <= 0) return;
-    if (frame_time_ns > 0 && frame_time_ns == last_submitted_vsync_ns) return;
     const int64_t now = now_ns();
+    watchdog.tick(now);
+    if (vsync_period_ns <= 0) return;
     // Only guard against double-queuing immediately after an idle-bypass submit.
     // Never skip a consecutive hardware VSync due to worker wakeup/IPC jitter.
     if (last_submit_was_idle && last_submit_ns != 0 &&
         (now - last_submit_ns) < (vsync_period_ns / 2)) {
+      if (pending) wake.notify_one();
       return;
     }
-    pending_vsync_frame_ns = frame_time_ns;
     if (pending) {
       vsync_due = true;
       vsync_open_until_ns = 0;
@@ -209,15 +206,16 @@ struct Video::State {
     std::lock_guard serial(control);
     std::unique_lock lock(mailbox);
     if (stopped) return;
-    ++ticket;
+    ++window_generation;
+    published_ticket = last_decoded_us = 0;
+    last_was_timed = false;
     accepting = false;
     vsync_due = false;
+    watchdog = {};
     last_submit_ns = 0;
     last_vsync_ns = 0;
     candidate_period_ns = 0;
     pending_period_streak = 0;
-    last_submitted_vsync_ns = 0;
-    pending_vsync_frame_ns = 0;
     vsync_open_until_ns = 0;
     last_submit_was_idle = false;
     auto discard = std::move(pending);
@@ -233,15 +231,29 @@ struct Video::State {
   void enqueue(const MiniRtcVideoFrame& source) {
     std::unique_lock lock(mailbox);
     if (!accepting) return;
+    // The decoder's drain thread and input retry path can deliver callbacks
+    // out of order. Compare local decode times, not remote capture clocks.
+    const auto decoded_us = source.decoded_timestamp;
+    if (decoded_us && decoded_us < last_decoded_us) return;
+    const auto generation = window_generation;
     const auto id = ++ticket;
     lock.unlock();
     auto f = Frame::take(source);
     if (!f) return;
     lock.lock();
-    // A switch or a newer callback can overtake a slow CPU copy.
-    if (ticket == id) {
+    // Commit only successful copies. A failed newer offer cannot invalidate
+    // the last usable frame. Ties and untimed frames use callback order.
+    const bool stale = decoded_us && decoded_us < last_decoded_us;
+    const bool later_decode = last_was_timed && decoded_us > last_decoded_us;
+    if (generation == window_generation && !stale && (later_decode || id > published_ticket)) {
+      // An untimed picture cannot erase the last known decode time, and a
+      // slow newer decode cannot reopen the slot for older untimed copies.
+      published_ticket = std::max(published_ticket, id);
+      last_decoded_us = std::max(last_decoded_us, decoded_us);
+      last_was_timed = decoded_us != 0;
       pending.swap(f);
-      if (can_submit_locked()) wake.notify_one();
+      if (f) ++totals.pending_replaced;
+      else wake.notify_one();  // Arm a deadline even before this frame is due.
     }
     lock.unlock();  // Do not return dropped tokens while holding the mailbox.
   }
@@ -250,21 +262,10 @@ struct Video::State {
     Output output;
     std::unique_lock lock(mailbox);
     for (;;) {
-      wake.wait(lock, [this] {
-        return switching || can_submit_locked();
-      });
+      wake.wait(lock, [this] { return switching || pending; });
       if (switching) {
         auto next = std::move(requested);
         const bool hasWindow = bool(next);
-        vsync_due = false;
-        last_submit_ns = 0;
-        last_vsync_ns = 0;
-        candidate_period_ns = 0;
-        pending_period_streak = 0;
-        last_submitted_vsync_ns = 0;
-        pending_vsync_frame_ns = 0;
-        vsync_open_until_ns = 0;
-        last_submit_was_idle = false;
         lock.unlock();
         output.replace(std::move(next));
         lock.lock();
@@ -276,18 +277,24 @@ struct Video::State {
         const int64_t now = now_ns();
         const bool from_vsync =
             vsync_due || (vsync_open_until_ns > 0 && now <= vsync_open_until_ns);
+        const auto deadline = from_vsync ? 0 : watchdog.wait_until(now, last_submit_ns, vsync_period_ns);
+        if (deadline) {
+          // Replacements keep the original deadline; switches interrupt the wait.
+          using namespace std::chrono;
+          wake.wait_until(lock, time_point<steady_clock, nanoseconds>{nanoseconds{deadline}});
+          continue;
+        }
         auto frame = std::move(pending);
         vsync_due = false;
         vsync_open_until_ns = 0;
         last_submit_ns = now;
         last_submit_was_idle = !from_vsync;
-        if (from_vsync && pending_vsync_frame_ns > 0) {
-          last_submitted_vsync_ns = pending_vsync_frame_ns;
-        }
         lock.unlock();
         const int w = frame->width, h = frame->height;
-        if (output.submit(std::move(frame)) && posted) posted(w, h);
+        const bool submitted = output.submit(std::move(frame));
+        if (submitted && posted) posted(w, h);
         lock.lock();
+        if (!submitted) ++totals.submit_failed;
       }
     }
   }
@@ -295,17 +302,18 @@ struct Video::State {
   const FramePosted posted;
   std::mutex control, mailbox;
   std::condition_variable wake, switched;
-  uint64_t ticket = 0;
+  Stats totals;
+  uint64_t window_generation = 0, ticket = 0, published_ticket = 0, last_decoded_us = 0;
+  bool last_was_timed = false;
   int display_hz = 0;
   int64_t vsync_period_ns = 0;
   int64_t last_submit_ns = 0;
   int64_t last_vsync_ns = 0;
   int64_t candidate_period_ns = 0;
-  int64_t last_submitted_vsync_ns = 0;
-  int64_t pending_vsync_frame_ns = 0;
   int64_t vsync_open_until_ns = 0;
   int pending_period_streak = 0;
   bool vsync_due = false;
+  VsyncWatchdog watchdog;
   bool last_submit_was_idle = false;
   bool stopped = false, accepting = false, switching = false;
   Window requested{nullptr, ANativeWindow_release};
@@ -319,6 +327,10 @@ void Video::setWindow(ANativeWindow* owned) { state_->change(owned, false); }
 void Video::setDisplayHz(int hz) { state_->setDisplayHz(hz); }
 void Video::vsync(int64_t frame_time_ns) { state_->vsync(frame_time_ns); }
 void Video::offer(const MiniRtcVideoFrame& frame) { state_->enqueue(frame); }
+Video::Stats Video::stats() const {
+  std::lock_guard lock(state_->mailbox);
+  return state_->totals;
+}
 void Video::stop() { state_->change(nullptr, true); }
 
 }  // namespace sailframe

@@ -13,16 +13,16 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 
 final class Ui {
-    static final int WHITE = 0xfffafbfd, WASH = 0x5c0a1826, LINE = 0x2ae6eff7,
-                     INK = 0xfffafbfd, NOTE = 0xffbfd0df, MUTED = 0xff9bb1c4,
-                     GLASS_TOP = 0x6c132638, GLASS_BOT = 0x860a1826, GLASS_RIM = 0x5ce8dfd2,
-                     DIALOG_TOP = 0xf4122234, DIALOG_BOT = 0xf20a1522, DIALOG_RIM = 0x54dfecf7,
-                     GOLD_TOP = 0xfffce6b8, GOLD_BOT = 0xfff0be78, GOLD_RIM = 0xfffff3d6,
-                     GOLD_INK = 0xff132330,
+    static final int WHITE = 0xfff8e7d5, WASH = 0x581a1a3e, LINE = 0x38cfc4dc,
+                     INK = 0xfff0ece4, NOTE = 0xffd4cdd5, MUTED = 0xffb3a9bb,
+                     GLASS_TOP = 0x6c302343, GLASS_BOT = 0xe6201f3e, GLASS_RIM = 0x70d4a574,
+                     DIALOG_TOP = 0xf72b254b, DIALOG_BOT = 0xf71e1b38, DIALOG_RIM = 0x66d4a574,
+                     GOLD_TOP = 0xffe8be8c, GOLD_BOT = 0xffd4a574, GOLD_RIM = 0x99ffefd2,
+                     GOLD_INK = 0xff1a1a3e,
                      LIGHT_BG = 0xffffffff, LIGHT_WASH = 0xfff3f3f3, LIGHT_LINE = 0xffdedede,
                      LIGHT_INK = 0xff202020, LIGHT_NOTE = 0xff606060, LIGHT_MUTED = 0xff757575,
-                     SKY = 0xff56ccf2, AZURE = 0xff7aa7ff, SUN_GOLD = 0xfff5c982,
-                     TERRACOTTA = 0xfff28b66, RED = 0xfff48a8a;
+                     SKY = 0xff56ccf2, AZURE = 0xff7aa7ff, SUN_GOLD = 0xffd4a574,
+                     TERRACOTTA = 0xfff28b66, RED = 0xfff2b3b3;
     final Activity context;
 
     Ui(Activity activity) {
@@ -110,7 +110,7 @@ final class Ui {
         v.setIncludeFontPadding(false);
         v.setGravity(Gravity.CENTER_VERTICAL);
         v.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
-        if (shadow) v.setShadowLayer(dp(3), 0, dp(1), 0xb005101a);
+        if (shadow) v.setShadowLayer(dp(3), 0, dp(1), 0xb0120e24);
         return v;
     }
 
@@ -139,7 +139,7 @@ final class Ui {
         row.setGravity(Gravity.CENTER);
         add(row, text(s, 17, GOLD_INK, true), WRAP_CONTENT, WRAP_CONTENT, 0);
         if (arrow) add(row, mark(R.drawable.ic_arrow, GOLD_INK, 0), 21, 21, 12);
-        tapDrawable(row, s, glassTile(GOLD_TOP, GOLD_BOT, 15, GOLD_RIM), 15, 0x22000000, click);
+        tapDrawable(row, s, glassTile(GOLD_TOP, GOLD_BOT, 24, GOLD_RIM), 24, 0x22000000, click);
         return row;
     }
 
@@ -186,11 +186,11 @@ final class Ui {
     LinearLayout field(EditText e, int glyph, View end) {
         LinearLayout f = row();
         f.setPadding(dp(16), 0, dp(end == null ? 16 : 5), 0);
-        f.setBackground(tile(WASH, 14, 0x34e6eff7));
+        f.setBackground(tile(WASH, 16, 0x47c38d94));
         e.setOnClickListener(v -> showKeyboard(e));
         f.setOnClickListener(v -> showKeyboard(e));
         e.setOnFocusChangeListener((v, focus) -> f.setBackground(
-                tile(focus ? 0x7e0d2133 : WASH, 14, focus ? 0xb8f5c982 : 0x34e6eff7)));
+                tile(focus ? 0x7a1a1a3e : WASH, 16, focus ? 0xb8d4a574 : 0x47c38d94)));
         if (glyph != 0) {
             add(f, mark(glyph, NOTE, 0), 21, 21, 0);
             add(f, new Space(context), 13, 1, 0);

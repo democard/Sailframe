@@ -9,9 +9,9 @@ std::wstring phase_summary(const View& view, int active_seconds, bool for_menu) 
     const std::wstring prefix = for_menu ? L"状态：" : L"Sailframe · ";
     switch (view.phase) {
     case Phase::waiting: {
-        if (view.server_name.empty()) return prefix + L"等待平板连接";
-        return for_menu ? prefix + L"等待连接 · " + view.server_name
-                        : prefix + L"等待连接 (" + view.server_name + L")";
+        const auto name = server_display_name(view);
+        if (name.empty()) return prefix + L"等待设备连接";
+        return for_menu ? prefix + L"等待连接 · " + name : prefix + L"等待连接 (" + name + L")";
     }
     case Phase::active: {
         std::wstring text = prefix;
@@ -28,14 +28,16 @@ std::wstring phase_summary(const View& view, int active_seconds, bool for_menu) 
     case Phase::stopping: return prefix + L"正在断开";
     case Phase::error: return prefix + L"连接失败";
     case Phase::idle:
-        return prefix + (view.server_id.empty() ? L"未配置服务器" : L"已暂停等待");
+        return view.server_id.empty() ? prefix + L"未配置服务器" : prefix + L"已暂停等待";
     }
     return for_menu ? L"状态：未知" : L"Sailframe";
 }
 } // namespace
 
 std::wstring server_display_name(const View& view) {
-    return !view.server_name.empty() ? view.server_name : L"未配置服务器";
+    if (!view.server_name.empty()) return view.server_name;
+    if (!view.server.empty()) return view.server;
+    return {};
 }
 
 NOTIFYICONDATAW TrayIcon::make_data(UINT flags, const std::wstring& tip) const {
@@ -58,12 +60,21 @@ void TrayIcon::init(HWND hwnd, HINSTANCE instance) {
 void TrayIcon::add(const View& view) {
     if (added_ || !hwnd_) return;
     NOTIFYICONDATAW data = make_data(NIF_MESSAGE | NIF_ICON | NIF_TIP, phase_summary(view, -1, false));
-    added_ = Shell_NotifyIconW(NIM_ADD, &data) != FALSE;
+    added_ = Shell_NotifyIconW(NIM_ADD, &data) || Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
 void TrayIcon::update_tip(const View& view) const {
     if (!added_ || !hwnd_) return;
     NOTIFYICONDATAW data = make_data(NIF_TIP, phase_summary(view, -1, false));
+    Shell_NotifyIconW(NIM_MODIFY, &data);
+}
+
+void TrayIcon::notify(const std::wstring& title, const std::wstring& body) const {
+    if (!added_ || !hwnd_) return;
+    NOTIFYICONDATAW data = make_data(NIF_INFO);
+    data.dwInfoFlags = NIIF_INFO;
+    wcsncpy_s(data.szInfoTitle, title.c_str(), _TRUNCATE);
+    wcsncpy_s(data.szInfo, body.c_str(), _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
@@ -88,8 +99,6 @@ void TrayIcon::show_menu(const View& view, int active_seconds) const {
     switch (view.phase) {
     case Phase::active: toggle_label = L"断开连接"; break;
     case Phase::idle:
-        toggle_label = view.server_id.empty() ? L"配置服务器" : L"允许连接";
-        break;
     case Phase::error: toggle_label = L"允许连接"; break;
     case Phase::stopping:
         toggle_label = L"正在断开…";
@@ -98,10 +107,19 @@ void TrayIcon::show_menu(const View& view, int active_seconds) const {
     default: toggle_label = L"暂停等待"; break;
     }
     AppendMenuW(menu, toggle_flags, cmd_toggle, toggle_label);
-    AppendMenuW(menu, MF_STRING, cmd_configure_server, L"切换 / 添加服务器…");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | (autostart_enabled() ? MF_CHECKED : MF_UNCHECKED),
+    AppendMenuW(menu, MF_STRING | (view.phase == Phase::active ? 0 : MF_GRAYED),
+                cmd_send_file, L"发送文件到设备…");
+    AppendMenuW(menu, MF_STRING, cmd_open_downloads, L"打开文件接收目录");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, cmd_configure_server, L"配置/切换服务器…");
+    const bool auto_on = autostart_enabled();
+    AppendMenuW(menu, MF_STRING | (auto_on ? MF_CHECKED : MF_UNCHECKED),
                 cmd_autostart, L"开机自启");
+    AppendMenuW(menu, MF_STRING | (autostart_silent() ? MF_CHECKED : MF_UNCHECKED),
+                cmd_autostart_silent, L"开机静默启动");
+    AppendMenuW(menu, MF_STRING | (bypass_proxy_enabled() ? MF_CHECKED : MF_UNCHECKED),
+                cmd_bypass_proxy, L"绕过代理（直连物理网卡）");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, cmd_exit, L"退出 Sailframe");
 

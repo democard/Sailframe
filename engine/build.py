@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -57,17 +58,50 @@ def main():
         ("websocketpp", "0.8.2", "f2842a8e", ["include"]),
     ]
     override_includes = [
+        sdk / "deps/submodules/minirtc/src",
         sdk / "deps/submodules/minirtc/src/api",
         sdk / "deps/submodules/minirtc/src/log",
         sdk / "deps/submodules/minirtc/src/common",
+        sdk / "deps/submodules/minirtc/src/common/api",
+        sdk / "deps/submodules/minirtc/src/common/api/clock",
+        sdk / "deps/submodules/minirtc/src/common/api/ntp",
+        sdk / "deps/submodules/minirtc/src/common/api/video",
+        sdk / "deps/submodules/minirtc/src/common/clock",
+        sdk / "deps/submodules/minirtc/src/common/rtc_base",
+        sdk / "deps/submodules/minirtc/src/common/rtc_base/network",
+        sdk / "deps/submodules/minirtc/src/common/rtc_base/numerics",
+        sdk / "deps/submodules/minirtc/src/common/rtc_base/system",
+        sdk / "deps/submodules/minirtc/src/common/api/rtp_rtcp",
+        sdk / "deps/submodules/minirtc/src/common/api/transport",
+        sdk / "deps/submodules/minirtc/src/common/api/units",
         sdk / "deps/submodules/minirtc/src/frame",
+        sdk / "deps/submodules/minirtc/src/inih",
+        sdk / "deps/submodules/minirtc/src/pc",
+        sdk / "deps/submodules/minirtc/src/qos",
+        sdk / "deps/submodules/minirtc/src/rtc",
+        sdk / "deps/submodules/minirtc/src/rtcp",
+        sdk / "deps/submodules/minirtc/src/rtcp/rtcp_packet",
+        sdk / "deps/submodules/minirtc/src/rtcp/rtcp_sender",
+        sdk / "deps/submodules/minirtc/src/rtcp/rtp_feedback",
+        sdk / "deps/submodules/minirtc/src/rtp",
         sdk / "deps/submodules/minirtc/src/rtp/rtp_packet",
+        sdk / "deps/submodules/minirtc/src/rtp/rtp_depacketizer",
+        sdk / "deps/submodules/minirtc/src/rtp/rtp_packetizer",
+        sdk / "deps/submodules/minirtc/src/fec",
+        sdk / "deps/submodules/minirtc/src/srtp",
+        sdk / "deps/submodules/minirtc/src/statistics",
+        sdk / "deps/submodules/minirtc/src/ringbuffer",
         sdk / "deps/submodules/minirtc/src/shared",
+        sdk / "deps/submodules/minirtc/src/thread",
         sdk / "deps/submodules/minirtc/src/media",
         sdk / "deps/submodules/minirtc/src/media/mediacodec",
+        sdk / "deps/submodules/minirtc/src/media/video/assemble_frame",
         sdk / "deps/submodules/minirtc/src/media/video/decode",
         sdk / "deps/submodules/minirtc/src/media/video/encode",
         sdk / "deps/submodules/minirtc/src/ice",
+        sdk / "deps/submodules/minirtc/src/transport",
+        sdk / "deps/submodules/minirtc/src/transport/channel",
+        sdk / "deps/submodules/minirtc/src/transport/paced_sender",
         sdk / "deps/submodules/minirtc/src/ws",
     ]
     for package, version, profile, libs in PACKAGES:
@@ -79,7 +113,7 @@ def main():
         if package == "libyuv":
             includes.append(folder / "include")
             override_includes.append(folder / "include")
-        elif package == "openssl3":
+        elif package in ("openssl3", "openfec"):
             override_includes.append(folder / "include")
         archives += [folder / "lib" / f"lib{lib}.a" for lib in libs.split()]
     for package, version, profile, rel_includes in extra_packages:
@@ -101,7 +135,7 @@ def main():
 
     override_objs = []
     strip_members = []
-    for src_name in ["android_media_codec.cpp", "ice_agent.cpp"]:
+    for src_name in ["android_media_codec.cpp", "ice_agent.cpp", "rtp_video_receiver.cpp", "nack_requester.cc"]:
         obj_path = overrides_dir / f"{src_name}.o"
         subprocess.run([
             tools / "clang++.exe", "--target=aarch64-linux-android26", "-std=c++17",
@@ -117,6 +151,15 @@ def main():
     shutil.copy2(archives[0], patched_minirtc)
     subprocess.run([tools / "llvm-ar.exe", "d", str(patched_minirtc), *strip_members],
                    check=True, cwd=ENGINE)
+    raw_archive = patched_minirtc.read_bytes()
+    scrubbed_archive = re.sub(
+        rb"([A-Za-z]:[/\\]Users[/\\])([^/\\\x00]{1,32})([/\\]AppData[/\\])",
+        lambda m: m.group(1) + (b"x" * len(m.group(2))) + m.group(3),
+        raw_archive,
+    )
+    if scrubbed_archive != raw_archive:
+        patched_minirtc.write_bytes(scrubbed_archive)
+        print("Scrubbed embedded host user paths in patched archive")
     link_archives = [patched_minirtc, *archives[1:]]
 
     stage = ENGINE / "build" / ABI / NAME
@@ -125,14 +168,23 @@ def main():
         tools / "clang++.exe", "--target=aarch64-linux-android26", "-std=c++17",
         "-O2", "-DNDEBUG", "-fPIC", "-fvisibility=hidden", "-ffunction-sections",
         "-fdata-sections", "-Wall", "-Wextra", "-Werror", "-shared", "-static-libstdc++",
-        "-Wl,--exclude-libs,ALL,--gc-sections,--no-undefined,-z,max-page-size=16384",
+        "-Wl,--exclude-libs,ALL,--gc-sections,--icf=safe,--no-undefined,-z,max-page-size=16384",
         "-Wl,-z,common-page-size=16384,-z,relro,-z,now,-soname," + NAME, "-s",
-        *[f"-I{path}" for path in includes], "bridge.cpp", "video.cpp",
+        *[f"-I{path}" for path in includes], "bridge.cpp", "video.cpp", "audio.cpp",
         *[str(obj) for obj in override_objs],
         "-Wl,--start-group", *link_archives, "-Wl,--end-group",
         "-laaudio", "-landroid", "-lmediandk", "-llog", "-ldl", "-lc++abi",
         "-o", stage,
     ], check=True, cwd=ENGINE)
+    raw_so = stage.read_bytes()
+    scrubbed_so = re.sub(
+        rb"([A-Za-z]:[/\\]Users[/\\])([^/\\\x00]{1,32})([/\\]AppData[/\\])",
+        lambda m: m.group(1) + (b"x" * len(m.group(2))) + m.group(3),
+        raw_so,
+    )
+    if scrubbed_so != raw_so:
+        stage.write_bytes(scrubbed_so)
+        print("Scrubbed embedded host user paths in staged shared library")
     destination = ENGINE / "jniLibs" / ABI / NAME
     destination.parent.mkdir(parents=True, exist_ok=True)
     stage.replace(destination)

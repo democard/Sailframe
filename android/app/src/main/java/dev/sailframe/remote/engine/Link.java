@@ -38,6 +38,7 @@ public final class Link implements AutoCloseable {
         void frame(int width, int height);
         default void presented() {}
         void stats(int decodedFps, int rttMs, String path, String codec);
+        default void presentationTotals(long pendingReplaced, long submitFailed) {}
         default void transportStats(long inboundVideoBps, long inboundVideoPackets,
                                     float inboundVideoLoss) {}
         void ended(String reason);
@@ -52,6 +53,14 @@ public final class Link implements AutoCloseable {
         default void textSupported(boolean supported) {}
         default void privacyScreenSupported(boolean supported) {}
         default void privacyScreenChanged(boolean enabled, boolean accepted) {}
+        default void audioSupported(boolean supported) {}
+        default void audioStateChanged(boolean audioEnabled, boolean hostMuted, boolean accepted) {}
+        default void fileTransferSupported(boolean supported) {}
+        default void fileTransfersChanged(java.util.List<FileTransfer.TransferItem> items) {}
+        default void fileReceived(String name, android.net.Uri uri) {}
+        default void powerControlSupported(boolean supported) {}
+        default void wolMacs(java.util.List<String> macs) {}
+        default void powerStateChanged(String action, boolean accepted) {}
     }
 
     // Peer construction, key storage, input and teardown have one owner, even
@@ -62,22 +71,27 @@ public final class Link implements AutoCloseable {
 
     // Native event and stream IDs; see engine/bridge.cpp.
     private static final int REGISTRATION = 1, SIGNAL = 2, CONNECTION = 3,
-            NETWORK = 4, CONTROL = 5, CURSOR = 6, FRAME = 7, DELIVERY = 8;
-    private static final int SYSTEM = 0, KEYBOARD = 1, MOUSE = 2;
+            NETWORK = 4, CONTROL = 5, CURSOR = 6, FRAME = 7, DELIVERY = 8,
+            FILE_DATA = 9, FILE_FEEDBACK = 10;
+    private static final int SYSTEM = 0, KEYBOARD = 1, MOUSE = 2, MOUSE_MOVE = 3,
+            FILE = 4, FILE_FEEDBACK_STREAM = 5;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Context context;
     private final Listener listener;
     private final AtomicBoolean started = new AtomicBoolean(), closed = new AtomicBoolean();
 
-    private static final long MOVE_MIN_INTERVAL_MS = 8;
     private static final long AUTO_DIRECT_TIMEOUT_MS = 4500;
 
     private volatile String sealedAccess = "";
     private volatile int lastPresentedFps;
-    private volatile int activeEpoch;
+    private volatile int activeEpoch, generation;
 
     private final Object vsyncLock = new Object();
     private long vsyncHandle;
+    private final Object fileSendLock = new Object();
+    private long fileSendHandle;
+    private final FileTransfer files;
+    private final DirectNetwork directNetwork;
 
     // RTC thread only.
     private long handle;
@@ -86,39 +100,51 @@ public final class Link implements AutoCloseable {
     private String signalHost, cachedIdentity, cachedRoots;
     private int signalPort;
     private boolean autoRelayFallback;
+    private boolean bypassProxy = true, bypassFallbackTried;
     private String localId, target, devicePublicKey;
     private byte[] secret;
     private boolean usingSavedAccess;
-    private boolean registered, controllerStarted, unresponsive, transportUp, encrypted, connected;
+    private ControllerAttempt attempt;
+    private boolean registered, unresponsive, transportUp, encrypted, connected;
     private Surface output;
-    private int generation;
-    private boolean presented, windows, canText, canChangeVideo, highRate, exactCapture, canPrivacyScreen;
+    private NetworkStats latestNetwork = NetworkStats.parse(null);
+    private boolean presented, windows, canText, canChangeVideo, highRate, exactCapture,
+            canPrivacyScreen, canAudio, canFileTransfer, canPowerControl;
     private JSONObject earlyInfo;
     private CursorState lastCursor;
-    private int quality, fps, preference = VideoPreference.DEFAULT, requestedCapture, rtt = -1;
+    private int quality, fps, preference = VideoPreference.DEFAULT, rtt = -1;
     private int routeMode = RouteMode.AUTO;
-    private long request, sampleStart;
+    private final VideoRequests videoRequests = new VideoRequests();
+    private boolean orderedVideo;
+    private long videoRevision, sampleStart;
     private String path = "", codec = "";
-    private ScheduledFuture<?> deadline, approvalDeadline, directFallbackDeadline, refresh, ticker, videoDeadline;
+    private ScheduledFuture<?> deadline, approvalDeadline, directFallbackDeadline, refresh, ticker;
+    private ScheduledFuture<?> videoRetry, videoDeadline;
     private final BitSet keys = new BitSet(256), buttons = new BitSet(3);
     private float x, y;
     private boolean canTouch, touching;
     private final Object moveLock = new Object();
-    private boolean hasPendingPointerMove, pointerMoveScheduled, touchMoveScheduled;
+    private final MoveGate pointerMoves = new MoveGate(), touchMoves = new MoveGate();
     private float pendingPointerX, pendingPointerY;
     private TouchFrame pendingTouchMove;
-    private ScheduledFuture<?> pointerMoveTask, touchMoveTask;
-    private long lastPointerMoveMs, lastTouchMoveMs;
-    private long pointerMoveEpoch, touchMoveEpoch;
 
     public Link(Context context, Listener listener) {
         this.context = context.getApplicationContext();
         this.listener = Objects.requireNonNull(listener);
-    }
-
-    public void connect(String host, int port, String deviceId, String password,
-                        int quality, int fps, boolean forceRelay) {
-        connectWith(host, port, deviceId, Login.entered(password, false), quality, fps, forceRelay);
+        this.directNetwork = new DirectNetwork(this.context);
+        this.files = new FileTransfer(this.context, (feedback, bytes) -> {
+            synchronized (fileSendLock) {
+                if (fileSendHandle == 0 || closed.get()) return -2;
+                return nSendResult(fileSendHandle, feedback ? FILE_FEEDBACK_STREAM : FILE, bytes);
+            }
+        }, new FileTransfer.Callbacks() {
+            @Override public void onChanged(java.util.List<FileTransfer.TransferItem> items) {
+                ui(() -> listener.fileTransfersChanged(items));
+            }
+            @Override public void onReceived(String name, android.net.Uri uri) {
+                ui(() -> listener.fileReceived(name, uri));
+            }
+        });
     }
 
     public void connectWith(String host, int port, String deviceId, Login login,
@@ -127,26 +153,22 @@ public final class Link implements AutoCloseable {
     }
 
     public void connectWith(ServerProfile profile, String deviceId, Login login,
-                            int quality, int fps, int preference, boolean forceRelay) {
-        connectWith(profile, deviceId, login, quality, fps, preference,
-                forceRelay ? RouteMode.RELAY : RouteMode.AUTO);
-    }
-
-    public void connectWith(ServerProfile profile, String deviceId, Login login,
-                            int quality, int fps, int preference, int routeMode) {
+                            int quality, int fps, int preference, int routeMode,
+                            boolean bypassProxy) {
         if (profile == null) throw new IllegalArgumentException("Missing server profile");
         connectWith(profile.host, profile.port, profile, deviceId, login, quality, fps,
-                preference, routeMode);
+                preference, routeMode, bypassProxy);
     }
 
     public void connectWith(String host, int port, String deviceId, Login login,
                             int quality, int fps, int preference, boolean forceRelay) {
         connectWith(host, port, null, deviceId, login, quality, fps, preference,
-                forceRelay ? RouteMode.RELAY : RouteMode.AUTO);
+                forceRelay ? RouteMode.RELAY : RouteMode.AUTO, true);
     }
 
     private void connectWith(String host, int port, ServerProfile profile, String deviceId,
-                             Login login, int quality, int fps, int preference, int routeMode) {
+                             Login login, int quality, int fps, int preference, int routeMode,
+                             boolean bypassProxy) {
         if (!started.compareAndSet(false, true)) return;
         execute(() -> {
             if (host == null || host.isEmpty() || host.length() > 255 ||
@@ -168,6 +190,8 @@ public final class Link implements AutoCloseable {
             this.fps = fps;
             this.preference = preference;
             this.routeMode = RouteMode.normalize(routeMode);
+            this.bypassProxy = bypassProxy;
+            this.bypassFallbackTried = false;
             target = deviceId;
             stage("正在连接信令服务器");
             try {
@@ -198,14 +222,19 @@ public final class Link implements AutoCloseable {
 
     private void openEngine(int nativeRouteMode) {
         if (closed.get() || signalHost == null || cachedIdentity == null || cachedRoots == null) return;
+        final boolean useBypass = bypassProxy && !bypassFallbackTried;
+        if (useBypass) directNetwork.bindIfVpnActive();
+        else directNetwork.release();
         activeEpoch++;
+        attempt = new ControllerAttempt();
         handle = nOpen(signalHost, signalPort, cachedIdentity, cachedRoots, target, quality,
-                FrameLimit.request(fps), nativeRouteMode);
+                FrameLimit.request(fps), nativeRouteMode, useBypass);
         if (handle == 0) {
             fail("连接引擎初始化失败，请检查服务器地址");
             return;
         }
         synchronized (vsyncLock) { vsyncHandle = handle; }
+        synchronized (fileSendLock) { fileSendHandle = handle; }
         if (displayHz > 0) nDisplayHz(handle, displayHz);
         if (output != null) attach();
         cancel(deadline);
@@ -268,7 +297,7 @@ public final class Link implements AutoCloseable {
         RTC.execute(() -> {
             try {
                 output = null;
-                if (handle != 0) nWindow(handle, null, ++generation);
+                if (handle != 0) attach();
             } finally {
                 done.countDown();
             }
@@ -313,7 +342,10 @@ public final class Link implements AutoCloseable {
             fail("无法连接显示画面");
             return;
         }
-        if (connected && output != null) waitForPicture(0);
+        if (connected) {
+            startSampling();
+            if (output != null) waitForPicture(0);
+        }
     }
 
     private void waitForPicture(int attempt) {
@@ -334,31 +366,59 @@ public final class Link implements AutoCloseable {
         });
     }
 
+    // Guarded by moveLock along with the payload. A canceled callback may
+    // already be running: it must not clear the next gesture's timer.
+    static final class MoveGate {
+        private long serial, scheduled, lastMs;
+        private ScheduledFuture<?> timer;
+
+        long reserve() {
+            if (scheduled != 0) return 0;
+            scheduled = ++serial;
+            return scheduled;
+        }
+
+        boolean current(long ticket) {
+            return ticket != 0 && scheduled == ticket;
+        }
+
+        long delay(long now, int displayHz, boolean dragging) {
+            if (lastMs == 0) return 0;
+            // Keep the 8 ms budget on ordinary panels. At 144 Hz samples
+            // arrive 6 or 7 whole milliseconds apart on this clock.
+            int interval = dragging ? 4 : 8;
+            if (!dragging && displayHz > 125) interval = 1000 / Math.min(144, displayHz);
+            return Math.max(0, interval - (now - lastMs));
+        }
+
+        void dispatched(long now) {
+            scheduled = 0;
+            timer = null;
+            lastMs = now;
+        }
+
+        void reset() {
+            cancel(timer);
+            dispatched(0);
+        }
+    }
+
     public void pointer(float x, float y, int flag, int wheel) {
         if (!Float.isFinite(x) || !Float.isFinite(y) || flag < 0 || flag > 8) return;
         if (flag == 0 && wheel == 0) {
-            boolean schedule;
-            long epoch;
+            long ticket;
             synchronized (moveLock) {
                 pendingPointerX = x;
                 pendingPointerY = y;
-                hasPendingPointerMove = true;
-                epoch = pointerMoveEpoch;
-                schedule = !pointerMoveScheduled;
-                if (schedule) pointerMoveScheduled = true;
+                ticket = pointerMoves.reserve();
             }
-            if (schedule) execute(() -> flushPointerMove(epoch));
+            if (ticket != 0) execute(() -> flushPointerMove(ticket));
             return;
         }
         synchronized (moveLock) {
-            ++pointerMoveEpoch;
-            cancel(pointerMoveTask);
-            pointerMoveTask = null;
-            hasPendingPointerMove = false;
-            pointerMoveScheduled = false;
+            pointerMoves.reset();
         }
         execute(() -> {
-            lastPointerMoveMs = 0;
             if (!canInput()) return;
             this.x = clamp(x);
             this.y = clamp(y);
@@ -368,84 +428,60 @@ public final class Link implements AutoCloseable {
         });
     }
 
-    private void flushPointerMove(long epoch) {
-        long now = SystemClock.elapsedRealtime();
-        long elapsed = now - lastPointerMoveMs;
-        if (lastPointerMoveMs != 0 && elapsed < MOVE_MIN_INTERVAL_MS) {
-            synchronized (moveLock) {
-                if (epoch == pointerMoveEpoch && hasPendingPointerMove) {
-                    pointerMoveTask = later(MOVE_MIN_INTERVAL_MS - elapsed, () -> flushPointerMove(epoch));
-                } else {
-                    pointerMoveScheduled = false;
-                }
-            }
-            return;
-        }
+    private void flushPointerMove(long ticket) {
         float px, py;
         synchronized (moveLock) {
-            pointerMoveTask = null;
-            pointerMoveScheduled = false;
-            if (epoch != pointerMoveEpoch || !hasPendingPointerMove) return;
-            hasPendingPointerMove = false;
+            if (!pointerMoves.current(ticket)) return;
+            long now = SystemClock.elapsedRealtime();
+            long delay = pointerMoves.delay(now, displayHz, !buttons.isEmpty());
+            if (delay > 0) {
+                pointerMoves.timer = later(delay, () -> flushPointerMove(ticket));
+                return;
+            }
+            pointerMoves.dispatched(now);
             px = pendingPointerX;
             py = pendingPointerY;
         }
         if (!canInput()) return;
-        lastPointerMoveMs = now;
         this.x = clamp(px);
         this.y = clamp(py);
-        send(MOUSE, Payloads.pointer(this.x, this.y, 0, 0));
+        nSend(handle, buttons.isEmpty() ? MOUSE_MOVE : MOUSE, Payloads.pointer(this.x, this.y, 0, 0));
     }
 
     public void touch(TouchFrame frame) {
         if (frame.coalescable) {
-            boolean schedule;
-            long epoch;
+            long ticket;
             synchronized (moveLock) {
                 pendingTouchMove = frame;
-                epoch = touchMoveEpoch;
-                schedule = !touchMoveScheduled;
-                if (schedule) touchMoveScheduled = true;
+                ticket = touchMoves.reserve();
             }
-            if (schedule) execute(() -> flushTouchMove(epoch));
+            if (ticket != 0) execute(() -> flushTouchMove(ticket));
             return;
         }
         synchronized (moveLock) {
-            ++touchMoveEpoch;
-            cancel(touchMoveTask);
-            touchMoveTask = null;
+            touchMoves.reset();
             pendingTouchMove = null;
-            touchMoveScheduled = false;
         }
         execute(() -> {
-            lastTouchMoveMs = 0;
             if (canInput() && canTouch && send(MOUSE, frame.bytes)) touching = frame.contactsRemain;
         });
     }
 
-    private void flushTouchMove(long epoch) {
-        long now = SystemClock.elapsedRealtime();
-        long elapsed = now - lastTouchMoveMs;
-        if (lastTouchMoveMs != 0 && elapsed < MOVE_MIN_INTERVAL_MS) {
-            synchronized (moveLock) {
-                if (epoch == touchMoveEpoch && pendingTouchMove != null) {
-                    touchMoveTask = later(MOVE_MIN_INTERVAL_MS - elapsed, () -> flushTouchMove(epoch));
-                } else {
-                    touchMoveScheduled = false;
-                }
-            }
-            return;
-        }
+    private void flushTouchMove(long ticket) {
         TouchFrame frame;
         synchronized (moveLock) {
-            touchMoveTask = null;
-            touchMoveScheduled = false;
-            if (epoch != touchMoveEpoch || pendingTouchMove == null) return;
+            if (!touchMoves.current(ticket)) return;
+            long now = SystemClock.elapsedRealtime();
+            long delay = touchMoves.delay(now, displayHz, false);
+            if (delay > 0) {
+                touchMoves.timer = later(delay, () -> flushTouchMove(ticket));
+                return;
+            }
+            touchMoves.dispatched(now);
             frame = pendingTouchMove;
             pendingTouchMove = null;
         }
         if (!canInput() || !canTouch) return;
-        lastTouchMoveMs = now;
         if (send(MOUSE, frame.bytes)) touching = frame.contactsRemain;
     }
 
@@ -465,6 +501,41 @@ public final class Link implements AutoCloseable {
         });
     }
 
+    public void refreshPicture() {
+        execute(() -> {
+            if (connected && handle != 0 && output != null) nRefresh(handle);
+        });
+    }
+
+    public void audioControl(boolean audioEnabled, boolean hostMuted) {
+        execute(() -> {
+            if (handle != 0) nAudioEnabled(handle, audioEnabled);
+            if (connected && canAudio && handle != 0) {
+                send(SYSTEM, Payloads.audioControl(audioEnabled, hostMuted));
+            }
+        });
+    }
+
+    public void powerControl(String action) {
+        execute(() -> {
+            if (connected && canPowerControl && handle != 0) {
+                send(SYSTEM, Payloads.powerControl(action));
+            }
+        });
+    }
+
+    public void sendFile(android.net.Uri uri) {
+        if (uri != null && !closed.get()) files.enqueueSend(uri);
+    }
+
+    public void cancelFileTransfer(int id) {
+        files.cancel(id);
+    }
+
+    public java.util.List<FileTransfer.TransferItem> fileTransfers() {
+        return files.snapshot();
+    }
+
     private boolean canInput() {
         return connected && windows && presented;
     }
@@ -474,19 +545,16 @@ public final class Link implements AutoCloseable {
         touching = false;
     }
 
-    private void releaseInput() {
+    private void clearMoves() {
         synchronized (moveLock) {
-            cancel(pointerMoveTask);
-            cancel(touchMoveTask);
-            pointerMoveTask = null;
-            touchMoveTask = null;
-            hasPendingPointerMove = false;
+            pointerMoves.reset();
+            touchMoves.reset();
             pendingTouchMove = null;
-            pointerMoveScheduled = false;
-            touchMoveScheduled = false;
         }
-        lastPointerMoveMs = 0;
-        lastTouchMoveMs = 0;
+    }
+
+    private void releaseInput() {
+        clearMoves();
         releaseTouch();
         for (int vk = keys.nextSetBit(0); vk >= 0; vk = keys.nextSetBit(vk + 1)) {
             nSend(handle, KEYBOARD, Payloads.key(vk, false));
@@ -499,16 +567,22 @@ public final class Link implements AutoCloseable {
     }
 
     public void video(int quality, int fps) {
-        execute(() -> setVideo(quality, fps, preference));
+        long revision = videoRequests.select();
+        execute(() -> setVideo(quality, fps, preference, revision));
     }
 
     public void video(int quality, int fps, int preference) {
-        execute(() -> setVideo(quality, fps, preference));
+        long revision = videoRequests.select();
+        execute(() -> setVideo(quality, fps, preference, revision));
     }
 
-    private void setVideo(int quality, int fps, int preference) {
+    private void setVideo(int quality, int fps, int preference, long revision) {
+        if (revision < videoRevision) return;
+        videoRevision = revision;
         if (!validVideo(quality, fps, preference)) {
-            ui(() -> listener.videoApplied(quality, fps, false));
+            ui(() -> {
+                if (videoRequests.selected(revision)) listener.videoApplied(quality, fps, false);
+            });
             return;
         }
         this.quality = quality;
@@ -518,19 +592,34 @@ public final class Link implements AutoCloseable {
     }
 
     private void applyVideo() {
+        var request = videoRequests.begin(videoRevision, quality, fps, preference, exactCapture,
+                orderedVideo, SystemClock.elapsedRealtime());
+        if (request == null) return;
+        cancel(videoRetry);
         cancel(videoDeadline);
-        final int q = quality, rate = FrameLimit.request(fps), mode = preference;
-        requestedCapture = exactCapture ? fps : 0;
-        request = request == 0xffff_ffffL ? 1 : request + 1;
-        if (!canChangeVideo || (!highRate && rate > 60) ||
-                !nSend(handle, SYSTEM, Payloads.video(q, rate, mode, request, requestedCapture))) {
-            ui(() -> listener.videoApplied(q, rate, false));
-            videoDeadline = null;
+        if (!canChangeVideo || (!highRate && request.rate > 60)) {
+            finishVideo(request, false);
             return;
         }
-        videoDeadline = later(6000, () -> {
-            videoDeadline = null;
-            ui(() -> listener.videoApplied(q, rate, false));
+        byte[] payload = Payloads.video(request.quality, request.rate, request.preference,
+                request.id, request.capture, request.ordered);
+        videoDeadline = later(VideoRequests.TIMEOUT_MS, () -> finishVideo(request, false));
+        if (request.ordered) {
+            videoRetry = later(VideoRequests.RETRY_MS, () -> {
+                if (videoRequests.takeRetry(request, SystemClock.elapsedRealtime()))
+                    nSend(handle, SYSTEM, payload);
+            });
+        }
+        if (!nSend(handle, SYSTEM, payload) && !request.ordered) finishVideo(request, false);
+    }
+
+    private void finishVideo(VideoRequests.Request request, boolean accepted) {
+        if (!videoRequests.finish(request)) return;
+        cancel(videoRetry);
+        cancel(videoDeadline);
+        ui(() -> {
+            if (videoRequests.current(request))
+                listener.videoApplied(request.quality, request.reportedFps(), accepted);
         });
     }
 
@@ -563,10 +652,17 @@ public final class Link implements AutoCloseable {
                         presented = true;
                         cancel(refresh);
                         ui(() -> {
+                            if (epoch != activeEpoch || c != generation) return;
                             listener.frame(a, b);
                             listener.presented();
                         });
                     }
+                }
+                case FILE_DATA -> {
+                    if (connected && data != null) files.onData(data);
+                }
+                case FILE_FEEDBACK -> {
+                    if (connected && data != null) files.onFeedback(data);
                 }
                 case CONTROL, CURSOR, DELIVERY -> {
                     if (data == null) return;
@@ -619,23 +715,44 @@ public final class Link implements AutoCloseable {
                 if (controller) join();
                 else startController();
             }
-            case 2 -> fail("信令登录失败，请检查服务器和网络");
+            case 2 -> {
+                if (!registered && directNetwork.isBound() && !bypassFallbackTried) {
+                    fallbackFromBypass();
+                    return;
+                }
+                fail("信令登录失败，请检查服务器和网络");
+            }
             case 3, 4, 5 -> stage("正在恢复信令连接");
             case 6 -> fail("服务器 TLS 证书校验失败");
             case 7 -> stage("服务器正在重启");
         }
     }
 
+    // RTC thread only. Login notifications can repeat on a signaling reconnect.
+    // Only a new engine (including AUTO's relay fallback) gets a fresh attempt.
+    static final class ControllerAttempt {
+        private boolean started, joinRequested;
+
+        boolean start() {
+            if (started) return false;
+            started = true;
+            return true;
+        }
+
+        boolean requestJoin() {
+            if (!started || joinRequested) return false;
+            joinRequested = true;
+            return true;
+        }
+    }
+
     private void startController() {
-        if (!registered || controllerStarted || localId == null || closed.get()) return;
-        controllerStarted = true;
+        if (!registered || localId == null || closed.get() || !attempt.start()) return;
         if (!nController(handle, localId)) fail("无法建立控制通道");
     }
 
     private void join() {
-        // Never submit a password on the registration peer or on a replayed
-        // login notification after the single user-authorized attempt.
-        if (!controllerStarted || secret == null || closed.get()) return;
+        if (secret == null || closed.get() || !attempt.requestJoin()) return;
         stage("正在等待电脑验证");
         boolean keepSecretForAutoFallback = routeMode == RouteMode.AUTO && !autoRelayFallback;
         boolean ok = nJoin(handle, secret);
@@ -650,6 +767,33 @@ public final class Link implements AutoCloseable {
         } else {
             forgetPassword();
         }
+    }
+
+    private void fallbackFromBypass() {
+        if (closed.get() || transportUp || bypassFallbackTried) return;
+        bypassFallbackTried = true;
+        directNetwork.release();
+        cancel(deadline);
+        deadline = null;
+        activeEpoch++;
+        long old = handle;
+        handle = 0;
+        synchronized (vsyncLock) { vsyncHandle = 0; }
+        synchronized (fileSendLock) { fileSendHandle = 0; }
+        if (old != 0) {
+            releaseInput();
+            nWindow(old, null, ++generation);
+            nClose(old);
+        }
+        registered = false;
+        localId = null;
+        stage("当前 VPN 限制绕过，正在改用系统网络");
+        final int targetMode = autoRelayFallback
+                ? RouteMode.RELAY
+                : (routeMode == RouteMode.AUTO ? RouteMode.DIRECT : routeMode);
+        deadline = later(250, () -> {
+            if (!closed.get() && !transportUp) openEngine(targetMode);
+        });
     }
 
     private void fallbackToRelay() {
@@ -668,17 +812,22 @@ public final class Link implements AutoCloseable {
         long old = handle;
         handle = 0;
         synchronized (vsyncLock) { vsyncHandle = 0; }
+        synchronized (fileSendLock) { fileSendHandle = 0; }
         if (old != 0) {
             releaseInput();
             nWindow(old, null, ++generation);
             nClose(old);
         }
         registered = false;
-        controllerStarted = false;
         unresponsive = false;
         encrypted = false;
         localId = null;
+        latestNetwork = NetworkStats.parse(null);
+        earlyInfo = null;
+        rtt = -1;
+        codec = "";
         path = "";
+        ui(() -> listener.transportStats(-1, -1, -1));
         stage("直连未通，正在切换中继");
         deadline = later(350, () -> {
             if (!closed.get() && !transportUp) openEngine(RouteMode.RELAY);
@@ -735,6 +884,8 @@ public final class Link implements AutoCloseable {
         else if (mode == 4) path = "P2P";
         if (rtt >= 0 || !connected) this.rtt = rtt;
         NetworkStats stats = NetworkStats.parse(details);
+        latestNetwork = stats;
+        files.setMediaPressure(lastPresentedFps >= 15 || stats.videoLoss >= 0.01f || this.rtt >= 50);
         if (!stats.decoder.isEmpty()) codec = stats.decoder;
         if (stats.videoBps > 0 || stats.videoPackets > 0 || !connected) {
             if (stats.videoBps >= 0 && stats.videoPackets >= 0) {
@@ -752,11 +903,7 @@ public final class Link implements AutoCloseable {
         connected = true;
         cancel(deadline);
         ui(listener::connected);
-        sampleStart = SystemClock.elapsedRealtime();
-        nFrames(handle);
-        nPresented(handle);
-        lastPresentedFps = 0;
-        tick(-1);
+        startSampling();
         if (earlyInfo != null) {
             host(earlyInfo);
             earlyInfo = null;
@@ -764,19 +911,39 @@ public final class Link implements AutoCloseable {
         if (output != null) waitForPicture(0);
     }
 
-    private void tick(int decoded) {
+    private void startSampling() {
+        cancel(ticker);
+        sampleStart = SystemClock.elapsedRealtime();
+        nFrames(handle);
+        nPresented(handle);
+        lastPresentedFps = 0;
+        tick(-1, 0);
+    }
+
+    private void tick(int decoded, int displayed) {
         final int delay = rtt;
         final String route = path, backend = codec;
-        ui(() -> listener.stats(decoded, delay, route, backend));
+        final int surface = generation;
+        final NetworkStats snapshot = latestNetwork;
+        ui(() -> {
+            if (surface != generation) return;
+            // Publish the pair together even if the main thread missed a tick.
+            lastPresentedFps = displayed;
+            listener.presentationTotals(snapshot.pendingReplaced, snapshot.submitFailed);
+            listener.stats(decoded, delay, route, backend);
+        });
         ticker = later(1000, () -> {
             long now = SystemClock.elapsedRealtime();
             int frames = nFrames(handle);
             int swapped = nPresented(handle);
             long elapsed = Math.max(1, now - sampleStart);
             int measured = Math.round(frames * 1000f / elapsed);
-            lastPresentedFps = Math.round(swapped * 1000f / elapsed);
             sampleStart = now;
-            tick(measured);
+            int measuredFps = Math.round(frames * 1000f / elapsed);
+            String audioLine = nAudioStats(handle);
+            if (audioLine != null && !audioLine.isEmpty()) Log.i("SailframeAudio", audioLine);
+            files.setMediaPressure(measuredFps >= 15 || latestNetwork.videoLoss >= 0.01f || rtt >= 50);
+            tick(measuredFps, Math.round(swapped * 1000f / elapsed));
         });
     }
 
@@ -805,6 +972,19 @@ public final class Link implements AutoCloseable {
             ui(() -> listener.privacyScreenChanged(enabled, accepted));
             return;
         }
+        if ("audio_state".equals(type)) {
+            boolean enabled = event.optBoolean("audio_enabled");
+            boolean muted = event.optBoolean("host_muted");
+            boolean accepted = event.optBoolean("accepted", true);
+            ui(() -> listener.audioStateChanged(enabled, muted, accepted));
+            return;
+        }
+        if ("power_state".equals(type)) {
+            String action = event.optString("action");
+            boolean accepted = event.optBoolean("accepted", false);
+            ui(() -> listener.powerStateChanged(action, accepted));
+            return;
+        }
         switch (event.optInt("type", -1)) {
             case 3 -> {
                 JSONObject info = event.getJSONObject("host_info");
@@ -813,16 +993,13 @@ public final class Link implements AutoCloseable {
             }
             case 12 -> {
                 JSONObject result = event.getJSONObject("video_settings");
-                if (videoDeadline == null || result.optLong("request_id", -1) != request) return;
-                int q = result.getInt("quality"), rate = result.getInt("frame_rate");
-                if (!validVideo(q, rate, preference) || FrameLimit.request(rate) != rate) return;
-                boolean accepted = result.optBoolean("accepted") && (requestedCapture == 0 ||
-                        (q == quality && rate == FrameLimit.request(requestedCapture)
-                                && result.optInt("capture_fps", -1) == requestedCapture));
-                int confirmed = requestedCapture == 0 ? rate : requestedCapture;
-                cancel(videoDeadline);
-                videoDeadline = null;
-                ui(() -> listener.videoApplied(q, confirmed, accepted));
+                var request = videoRequests.waiting();
+                if (request == null || request.expired(SystemClock.elapsedRealtime())) return;
+                var reply = request.reply(result.opt("request_id"), result.opt("accepted"),
+                        result.opt("quality"), result.opt("frame_rate"), result.opt("capture_fps"),
+                        result.opt("preference"));
+                if (reply != VideoRequests.Reply.IGNORE)
+                    finishVideo(request, reply == VideoRequests.Reply.ACCEPTED);
             }
         }
     }
@@ -880,9 +1057,15 @@ public final class Link implements AutoCloseable {
             canText = text;
             ui(() -> listener.textSupported(text));
         }
-        highRate = info.optBoolean("supports_high_frame_rate");
-        canChangeVideo = info.optBoolean("supports_video_settings");
+        boolean high = info.optBoolean("supports_high_frame_rate");
+        boolean settings = info.optBoolean("supports_video_settings");
+        boolean ordered = info.optBoolean("supports_ordered_video_settings");
         boolean capture = info.optBoolean("supports_capture_fps");
+        boolean updateVideo = !windows || highRate != high || canChangeVideo != settings
+                || exactCapture != capture || orderedVideo != ordered;
+        highRate = high;
+        canChangeVideo = settings;
+        orderedVideo = ordered;
         if (exactCapture != capture) {
             exactCapture = capture;
             ui(() -> listener.captureFpsSupported(capture));
@@ -892,6 +1075,33 @@ public final class Link implements AutoCloseable {
             canPrivacyScreen = privacy;
             ui(() -> listener.privacyScreenSupported(privacy));
         }
+        boolean audio = info.optBoolean("supports_audio");
+        if (canAudio != audio) {
+            canAudio = audio;
+            ui(() -> listener.audioSupported(audio));
+        }
+        boolean fileTransfer = info.optBoolean("supports_file_transfer");
+        if (canFileTransfer != fileTransfer) {
+            canFileTransfer = fileTransfer;
+            ui(() -> listener.fileTransferSupported(fileTransfer));
+        }
+        boolean powerControl = info.optBoolean("supports_power_control");
+        if (canPowerControl != powerControl) {
+            canPowerControl = powerControl;
+            ui(() -> listener.powerControlSupported(powerControl));
+        }
+        org.json.JSONArray rawMacs = info.optJSONArray("wol_macs");
+        if (rawMacs != null) {
+            java.util.ArrayList<String> validMacs = new java.util.ArrayList<>();
+            for (int i = 0; i < rawMacs.length(); i++) {
+                String m = rawMacs.optString(i, "");
+                if (WakeOnLan.isValidMac(m)) validMacs.add(WakeOnLan.normalizeMac(m));
+            }
+            if (!validMacs.isEmpty()) {
+                java.util.List<String> immutableMacs = java.util.Collections.unmodifiableList(validMacs);
+                ui(() -> listener.wolMacs(immutableMacs));
+            }
+        }
         if (!windows) {
             windows = true;
             if (approvalDeadline != null) {
@@ -900,8 +1110,8 @@ public final class Link implements AutoCloseable {
                 waitForPicture(0);
             }
             ui(() -> listener.platform("windows"));
-            applyVideo();
         }
+        if (updateVideo) applyVideo();
     }
 
     private void cursor(JSONObject event, boolean imageStream) throws JSONException {
@@ -958,19 +1168,9 @@ public final class Link implements AutoCloseable {
 
     private void dispose() {
         activeEpoch++;
-        synchronized (moveLock) {
-            cancel(pointerMoveTask);
-            cancel(touchMoveTask);
-            pointerMoveTask = null;
-            touchMoveTask = null;
-            hasPendingPointerMove = false;
-            pendingTouchMove = null;
-            pointerMoveScheduled = false;
-            touchMoveScheduled = false;
-        }
-        lastPointerMoveMs = 0;
-        lastTouchMoveMs = 0;
         synchronized (vsyncLock) { vsyncHandle = 0; }
+        synchronized (fileSendLock) { fileSendHandle = 0; }
+        files.close();
         forgetPassword();
         cachedIdentity = null;
         cachedRoots = null;
@@ -980,17 +1180,23 @@ public final class Link implements AutoCloseable {
         directFallbackDeadline = null;
         cancel(ticker);
         cancel(refresh);
+        cancel(videoRetry);
         cancel(videoDeadline);
         output = null;
         lastPresentedFps = 0;
-        if (handle == 0) return;
+        if (handle == 0) {
+            clearMoves();
+            directNetwork.release();
+            return;
+        }
         releaseInput();
         nClose(handle);
         handle = 0;
+        directNetwork.release();
     }
 
     private native long nOpen(String host, int port, String identity, String roots, String target,
-                              int quality, int fps, int routeMode);
+                              int quality, int fps, int routeMode, boolean bypassProxy);
     private static native boolean nController(long handle, String localId);
     private static native boolean nJoin(long handle, byte[] password);
     private static native boolean nWindow(long handle, Surface output, int generation);
@@ -999,6 +1205,9 @@ public final class Link implements AutoCloseable {
     private static native int nPresented(long handle);
     private static native void nDisplayHz(long handle, int hz);
     private static native void nVsync(long handle, long frameTimeNanos);
+    private static native void nAudioEnabled(long handle, boolean enabled);
+    private static native String nAudioStats(long handle);
     private static native boolean nSend(long handle, int stream, byte[] bytes);
+    private static native int nSendResult(long handle, int stream, byte[] bytes);
     private static native void nClose(long handle);
 }

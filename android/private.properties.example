@@ -1,9 +1,11 @@
 # Copy this file to android/private.properties (gitignored) to bake your own default signaling servers.
 serverHost=signal.example.com
 serverPort=9090
+serverName=Primary
 # Optional 44-character Base64 SHA-256 fingerprint of your private root CA DER certificate:
 # serverCaPin=
 
 secondaryHost=backup.example.com
 secondaryPort=9090
+secondaryName=Secondary
 # secondaryCaPin=

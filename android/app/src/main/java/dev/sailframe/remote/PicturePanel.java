@@ -111,7 +111,7 @@ final class PicturePanel {
         ui.add(body, ui.text(title, 15, light ? LIGHT_INK : INK, true, !light), MATCH_PARENT, WRAP_CONTENT, 19);
         RadioGroup options = new RadioGroup(app);
         options.setOrientation(LinearLayout.HORIZONTAL);
-        options.setBackground(light ? ui.tile(LIGHT_WASH, 13, 0) : ui.tile(WASH, 13, 0x2ee6eff7));
+        options.setBackground(light ? ui.tile(LIGHT_WASH, 13, 0) : ui.tile(WASH, 16, 0x38c38d94));
         int pad = ui.dp(4);
         options.setPadding(pad, pad, pad, pad);
         for (int i = 0; i < labels.length; i++) {
@@ -133,7 +133,7 @@ final class PicturePanel {
                 button.setTextColor(chosen ? (light ? LIGHT_INK : INK) : (light ? LIGHT_NOTE : NOTE));
                 button.setTypeface(chosen ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
                 button.setBackground(chosen
-                        ? (light ? ui.tile(LIGHT_BG, 10, LIGHT_LINE) : ui.tile(0x28fff4e0, 10, 0x66f5c982))
+                        ? (light ? ui.tile(LIGHT_BG, 10, LIGHT_LINE) : ui.tile(0x29c38d94, 12, 0x80d4a574))
                         : null);
             }
         });
